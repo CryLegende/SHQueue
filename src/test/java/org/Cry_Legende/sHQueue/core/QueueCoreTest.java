@@ -1,0 +1,169 @@
+package org.Cry_Legende.sHQueue.core;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class QueueCoreTest {
+
+    private static final UUID A = UUID.randomUUID();
+    private static final UUID B = UUID.randomUUID();
+    private static final UUID C = UUID.randomUUID();
+    private static final UUID D = UUID.randomUUID();
+
+    @Test
+    void priorityThenArrivalOrder() {
+        WaitingLine line = new WaitingLine();
+        assertEquals(1, line.add(A, "A", 0, 0));
+        assertEquals(2, line.add(B, "B", 0, 1));
+        // priorité 3 : devant les deux joueurs sans priorité
+        assertEquals(1, line.add(C, "C", 3, 2));
+        // priorité 3 aussi : derrière C (arrivé avant), devant A et B
+        assertEquals(2, line.add(D, "D", 3, 3));
+        assertEquals(1, line.position(C));
+        assertEquals(2, line.position(D));
+        assertEquals(3, line.position(A));
+        assertEquals(4, line.position(B));
+        // déjà en file : sa place, pas de doublon
+        assertEquals(3, line.add(A, "A", 9, 4));
+        assertEquals(4, line.size());
+    }
+
+    @Test
+    void laterKnownPriorityMovesThePlayerKeepingArrivalOrder() {
+        WaitingLine line = new WaitingLine();
+        line.add(A, "A", 2, 0);
+        line.add(B, "B", 0, 10);
+        line.add(C, "C", 0, 20);
+        // priorité de C connue après coup (arrivée sur un serveur avec LuckPerms) : 2, comme A, mais arrivé après A
+        assertTrue(line.reprioritize(C, 2));
+        assertEquals(1, line.position(A));
+        assertEquals(2, line.position(C));
+        assertEquals(3, line.position(B));
+        // B passe à 2 aussi : il est arrivé avant C, il passe devant lui
+        assertTrue(line.reprioritize(B, 2));
+        assertEquals(2, line.position(B));
+        assertEquals(3, line.position(C));
+        assertFalse(line.reprioritize(B, 2));
+    }
+
+    @Test
+    void refusedPlayerDoesNotBlockTheOthers() {
+        WaitingLine line = new WaitingLine();
+        line.add(A, "A", 0, 0);
+        line.add(B, "B", 0, 0);
+        WaitingLine.Entry first = line.firstEligible(1000);
+        assertSame(line.get(A), first);
+        first.startSending(1000);
+        // A est en cours d'envoi : B peut partir en même temps
+        assertSame(line.get(B), line.firstEligible(1000));
+        first.refused("Outdated client", 11_000);
+        // A garde la première place mais B passe pendant son délai
+        assertEquals(1, line.position(A));
+        assertSame(line.get(B), line.firstEligible(5000));
+        // délai écoulé : A est de nouveau le premier
+        assertSame(line.get(A), line.firstEligible(11_000));
+        assertEquals(1, line.get(A).failures());
+        assertEquals("Outdated client", line.get(A).lastReason());
+    }
+
+    @Test
+    void nobodyEligibleWhileEveryoneWaitsForARetry() {
+        WaitingLine line = new WaitingLine();
+        line.add(A, "A", 0, 0);
+        line.get(A).refused("x", 10_000);
+        assertNull(line.firstEligible(9_999));
+        line.get(A).forgiveLastFailure();
+        assertEquals(0, line.get(A).failures());
+        assertSame(line.get(A), line.firstEligible(9_999));
+    }
+
+    @Test
+    void sendWindowLimitsEntriesPerInterval() {
+        SendWindow window = new SendWindow();
+        assertTrue(window.tryTake(0, 5000, 2));
+        assertTrue(window.tryTake(100, 5000, 2));
+        assertFalse(window.available(4999, 5000, 2));
+        assertFalse(window.tryTake(4999, 5000, 2));
+        assertTrue(window.available(5000, 5000, 2));
+        assertTrue(window.tryTake(5000, 5000, 2));
+    }
+
+    @Test
+    void oneBadPlayerIsNotAServerWideRefusal() {
+        RefusalStreak streak = new RefusalStreak();
+        assertFalse(streak.refused(A, 3, 0, 30_000));
+        // le même joueur refusé encore : toujours un seul joueur dans la série
+        assertFalse(streak.refused(A, 3, 10_000, 30_000));
+        assertFalse(streak.serverWide(3));
+        streak.success();
+        assertTrue(streak.players().isEmpty());
+    }
+
+    @Test
+    void threeDifferentPlayersRefusedPauseTheQueue() {
+        RefusalStreak streak = new RefusalStreak();
+        assertFalse(streak.refused(A, 3, 0, 30_000));
+        assertFalse(streak.refused(B, 3, 100, 30_000));
+        assertTrue(streak.refused(C, 3, 200, 30_000));
+        assertTrue(streak.paused(29_000));
+        assertFalse(streak.paused(30_200));
+        // l'essai après la pause est refusé aussi : nouvelle pause, sans repasser le seuil
+        assertFalse(streak.refused(D, 3, 31_000, 30_000));
+        assertTrue(streak.paused(60_000));
+        streak.success();
+        assertFalse(streak.paused(60_000));
+        assertFalse(streak.serverWide(3));
+    }
+
+    @Test
+    void serverHealthNeedsSeveralMissedPings() {
+        ServerHealth health = new ServerHealth();
+        // déjà ouvert au démarrage du proxy : prêt tout de suite
+        assertFalse(health.answered(1000, 320));
+        assertEquals(0, health.answeringSince());
+        assertFalse(health.missed(2000, 3));
+        assertFalse(health.missed(3000, 3));
+        assertTrue(health.answering());
+        assertTrue(health.missed(4000, 3));
+        assertFalse(health.answering());
+        assertEquals(4000, health.downSince());
+        // réouverture : l'heure compte pour le délai avant le premier envoi
+        assertTrue(health.answered(9000, 320));
+        assertEquals(9000, health.answeringSince());
+        assertEquals(320, health.announcedMax());
+        // connexion impossible : fermé tout de suite
+        assertTrue(health.unreachable(9500));
+        assertFalse(health.answering());
+    }
+
+    @Test
+    void settingsFallBackOnTheBundledFile() {
+        Map<?, ?> bundled = QueueFiles.bundled("config.yml");
+        Settings settings = Settings.of(Map.of("queues", Map.of("Opale", Map.of("display-name", "&6Opale"))), bundled);
+        Settings.QueueSettings opale = settings.queue("OPALE");
+        assertEquals("opale", opale.server());
+        assertEquals("&6Opale", opale.displayName());
+        assertEquals(1, opale.playersPerSend());
+        assertEquals(5000, opale.sendIntervalMillis());
+        assertNull(settings.queue("jeu"));
+        assertEquals(3, settings.maxRefusals());
+        assertTrue(settings.removeReasons().contains("banni"));
+        assertTrue(settings.requeueReasons().contains("redémarre"));
+    }
+
+    @Test
+    void messagesFallBackOnTheBundledFile() {
+        Messages messages = new Messages(Map.of("left", ""), QueueFiles.bundled("messages.yml"));
+        assertEquals("", messages.get("left"));
+        assertTrue(messages.get("bossbar.sending", "{server}", "Opale").contains("Opale"));
+        assertEquals("12 s", messages.get("eta.seconds", "{seconds}", "12"));
+    }
+}

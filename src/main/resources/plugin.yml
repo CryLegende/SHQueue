@@ -1,0 +1,20 @@
+name: SHQueue
+version: '${project.version}'
+main: org.Cry_Legende.sHQueue.bukkit.SHQueueBukkit
+api-version: '1.21'
+author: Cry_Legende
+description: Files d'attente pour entrer sur les serveurs du réseau
+
+commands:
+  rejoindre:
+    description: Rejoindre un serveur du réseau, en passant par sa file d'attente
+    usage: /rejoindre <serveur>
+    aliases:
+      - joinq
+      - queue
+      - joinqueue
+
+permissions:
+  shqueue.bypass:
+    description: Entrer sur un serveur à file sans passer par la file, même plein (transmis au proxy à l'arrivée)
+    default: op

@@ -1,0 +1,944 @@
+package org.Cry_Legende.sHQueue.velocity;
+
+import com.velocitypowered.api.command.CommandSource;
+import com.velocitypowered.api.event.player.ServerPreConnectEvent;
+import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
+import com.velocitypowered.api.proxy.Player;
+import com.velocitypowered.api.proxy.ProxyServer;
+import com.velocitypowered.api.proxy.server.PingOptions;
+import com.velocitypowered.api.proxy.server.RegisteredServer;
+import com.velocitypowered.api.proxy.server.ServerPing;
+import net.kyori.adventure.bossbar.BossBar;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import org.Cry_Legende.sHQueue.core.Messages;
+import org.Cry_Legende.sHQueue.core.QueueProtocol;
+import org.Cry_Legende.sHQueue.core.RefusalStreak;
+import org.Cry_Legende.sHQueue.core.SendWindow;
+import org.Cry_Legende.sHQueue.core.ServerHealth;
+import org.Cry_Legende.sHQueue.core.Settings;
+import org.Cry_Legende.sHQueue.core.Status;
+import org.Cry_Legende.sHQueue.core.WaitingLine;
+import org.slf4j.Logger;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Les files d'attente. Tout leur état vit sur un seul fil (« SHQueue ») : les événements du proxy, les commandes, les
+ * réponses des serveurs et les résultats des envois y sont déposés et traités dans l'ordre, sans verrou. Rien
+ * n'attend sur un fil du proxy : interrogations et envois sont asynchrones.
+ */
+final class QueueService {
+
+
+    /** Un joueur expulsé pour redémarrage n'est remis en file que s'il arrive ailleurs dans ce délai. */
+    private static final long REQUEUE_WINDOW_MILLIS = 120_000;
+    /** Sécurité : un envoi resté sans réponse du proxy depuis ce délai est oublié et le joueur reprend sa place. */
+    private static final long SENDING_TIMEOUT_MILLIS = 60_000;
+    private static final long TICK_MILLIS = 250;
+    private static final long DISPLAY_REFRESH_MILLIS = 1000;
+    /** Écart minimum entre deux rappels « déjà en file » ou « envoi » au même joueur. */
+    private static final long NOTICE_SPACING_MILLIS = 3000;
+    private static final int REASON_MAX_LENGTH = 160;
+    private static final int LIST_MAX_NAMES = 30;
+
+    private enum Source {
+        COMMAND,
+        CONNECTION,
+        REQUEUE,
+        ADMIN
+    }
+
+    /** Une file et son serveur. */
+    private static final class Line {
+        final String server;
+        Settings.QueueSettings settings;
+        final WaitingLine waiting = new WaitingLine();
+        final SendWindow window = new SendWindow();
+        final ServerHealth health = new ServerHealth();
+        final RefusalStreak refusals = new RefusalStreak();
+        /** Joueurs envoyés sans passer par la file (personne n'attendait), avec l'heure de l'envoi. */
+        final Map<UUID, Long> directSends = new HashMap<>();
+        Status lastStatus = Status.UNKNOWN;
+        boolean dirty = true;
+
+        Line(Settings.QueueSettings settings) {
+            this.server = settings.server();
+            this.settings = settings;
+        }
+    }
+
+    private record Requeue(String server, long at) {
+    }
+
+    private final ProxyServer proxy;
+    private final Logger logger;
+    private final ScheduledExecutorService thread;
+    private final Display display = new Display();
+
+    private Settings settings;
+    private Messages messages;
+    private final Map<String, Line> lines = new LinkedHashMap<>();
+    private final Map<UUID, Line> queuedIn = new HashMap<>();
+    private final Map<UUID, Requeue> requeue = new HashMap<>();
+    private final Map<UUID, Long> lastCommand = new HashMap<>();
+    private final Map<UUID, Long> lastNotice = new HashMap<>();
+    private final Map<UUID, Long> lastSendingNotice = new HashMap<>();
+    /** Droits transmis par les serveurs de jeu (session en cours). */
+    private final Map<UUID, Integer> reportedPriority = new HashMap<>();
+    private final Set<UUID> reportedBypass = new java.util.HashSet<>();
+    private long nextDisplayAt;
+
+    /** Serveurs à file, lus par les fils du proxy pour ne déranger le fil de SHQueue que lorsqu'il est concerné. */
+    private volatile Set<String> queueServers = Set.of();
+    /** Connexions lancées par la file elle-même (joueur -> serveur) : onPreConnect les laisse passer. */
+    private final Map<UUID, String> ownConnections = new ConcurrentHashMap<>();
+
+    QueueService(ProxyServer proxy, Logger logger, Settings settings, Messages messages) {
+        this.proxy = proxy;
+        this.logger = logger;
+        this.thread = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread t = new Thread(runnable, "SHQueue");
+            t.setDaemon(true);
+            return t;
+        });
+        apply(settings, messages);
+    }
+
+    void start() {
+        thread.scheduleAtFixedRate(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
+    }
+
+    void shutdown() {
+        thread.shutdownNow();
+    }
+
+    /** Dépose une tâche sur le fil de SHQueue ; une erreur est écrite dans le journal sans arrêter le fil. */
+    void run(Runnable task) {
+        try {
+            thread.execute(() -> {
+                try {
+                    task.run();
+                } catch (Throwable t) {
+                    logger.error("Erreur dans SHQueue", t);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            // proxy en cours d'arrêt
+        }
+    }
+
+    boolean isQueueServer(String server) {
+        return server != null && queueServers.contains(server.toLowerCase(Locale.ROOT));
+    }
+
+    boolean isOwnConnection(UUID player, String server) {
+        return server != null && server.equalsIgnoreCase(ownConnections.get(player));
+    }
+
+    // ------------------------------------------------------------------ configuration
+
+    /** Nouveaux réglages : les files gardent leurs joueurs, une file retirée de config.yml les libère. */
+    void reload(Settings newSettings, Messages newMessages) {
+        run(() -> apply(newSettings, newMessages));
+    }
+
+    private void apply(Settings newSettings, Messages newMessages) {
+        this.settings = newSettings;
+        this.messages = newMessages;
+        BossBar.Overlay overlay = enumValue(BossBar.Overlay.class, newSettings.bossbarOverlay(), BossBar.Overlay.PROGRESS);
+        display.configure(newSettings.bossbarEnabled(), overlay);
+        for (Iterator<Map.Entry<String, Line>> it = lines.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, Line> entry = it.next();
+            if (newSettings.queue(entry.getKey()) == null) {
+                Line line = entry.getValue();
+                for (WaitingLine.Entry e : List.copyOf(line.waiting.entries())) {
+                    queuedIn.remove(e.id());
+                    proxy.getPlayer(e.id()).ifPresent(display::hide);
+                }
+                it.remove();
+            }
+        }
+        for (Settings.QueueSettings queue : newSettings.queues().values()) {
+            Line line = lines.get(queue.server());
+            if (line == null) {
+                lines.put(queue.server(), new Line(queue));
+            } else {
+                line.settings = queue;
+                line.dirty = true;
+            }
+            if (proxy.getServer(queue.server()).isEmpty()) {
+                logger.warn("File « {} » : aucun serveur de ce nom dans velocity.toml.", queue.server());
+            }
+        }
+        queueServers = Set.copyOf(lines.keySet());
+        nextDisplayAt = 0;
+    }
+
+    // ------------------------------------------------------------------ boucle
+
+    private void tick() {
+        try {
+            long now = System.currentTimeMillis();
+            for (Line line : lines.values()) {
+                if (!line.health.pingInFlight() && now >= line.health.nextPingAt()) {
+                    ping(line, now);
+                }
+                expireStuckSends(line, now);
+                pump(line, now);
+                Status status = status(line, now);
+                if (status != line.lastStatus) {
+                    line.lastStatus = status;
+                    line.dirty = true;
+                }
+            }
+            boolean all = now >= nextDisplayAt;
+            if (all) {
+                nextDisplayAt = now + DISPLAY_REFRESH_MILLIS;
+            }
+            for (Line line : lines.values()) {
+                if (all || line.dirty) {
+                    line.dirty = false;
+                    refresh(line, now);
+                }
+            }
+        } catch (Throwable t) {
+            logger.error("Erreur dans la boucle de SHQueue", t);
+        }
+    }
+
+    private void ping(Line line, long now) {
+        RegisteredServer server = proxy.getServer(line.server).orElse(null);
+        line.health.nextPingAt(now + settings.pingIntervalMillis());
+        if (server == null) {
+            return;
+        }
+        line.health.pingInFlight(true);
+        PingOptions options = PingOptions.builder().timeout(Duration.ofMillis(settings.pingTimeoutMillis())).build();
+        server.ping(options).whenComplete((ping, error) -> run(() -> onPing(line, ping, error)));
+    }
+
+    private void onPing(Line line, ServerPing ping, Throwable error) {
+        line.health.pingInFlight(false);
+        if (lines.get(line.server) != line) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        line.health.nextPingAt(now + settings.pingIntervalMillis());
+        if (error == null && ping != null) {
+            int max = ping.getPlayers().map(ServerPing.Players::getMax).orElse(-1);
+            if (line.health.answered(now, max)) {
+                logger.info("{} répond de nouveau : la file repart dans {} s ({} joueur(s) en attente).", line.server,
+                    settings.readyAfterMillis() / 1000, line.waiting.size());
+                line.dirty = true;
+            }
+        } else if (line.health.missed(now, settings.downAfterMissedPings())) {
+            logger.info("{} ne répond plus : les joueurs attendent sa réouverture ({} en file).", line.server, line.waiting.size());
+            line.dirty = true;
+        }
+    }
+
+    private Status status(Line line, long now) {
+        ServerHealth health = line.health;
+        if (!health.known()) {
+            return Status.UNKNOWN;
+        }
+        if (!health.answering()) {
+            return now - health.downSince() < settings.restartingMaxMillis() ? Status.RESTARTING : Status.OFFLINE;
+        }
+        if (health.answeringSince() > 0 && now - health.answeringSince() < settings.readyAfterMillis()) {
+            return Status.STARTING;
+        }
+        if (line.refusals.paused(now)) {
+            return Status.REFUSING;
+        }
+        if (freeSlots(line) <= 0) {
+            return Status.FULL;
+        }
+        return Status.ONLINE;
+    }
+
+    private int maxPlayers(Line line) {
+        int configured = line.settings.maxPlayers();
+        return configured > 0 ? configured : line.health.announcedMax();
+    }
+
+    private int freeSlots(Line line) {
+        int max = maxPlayers(line);
+        if (max <= 0) {
+            return Integer.MAX_VALUE;
+        }
+        int online = proxy.getServer(line.server).map(s -> s.getPlayersConnected().size()).orElse(0);
+        return max - online - line.waiting.sendingCount() - line.directSends.size();
+    }
+
+    /** La file avance : les premiers joueurs disponibles partent, dans la limite de la cadence et des places. */
+    private void pump(Line line, long now) {
+        if (line.waiting.isEmpty() || status(line, now) != Status.ONLINE) {
+            return;
+        }
+        RegisteredServer server = proxy.getServer(line.server).orElse(null);
+        if (server == null) {
+            return;
+        }
+        int free = freeSlots(line);
+        while (free > 0) {
+            WaitingLine.Entry entry = line.waiting.firstEligible(now);
+            if (entry == null) {
+                return;
+            }
+            Player player = proxy.getPlayer(entry.id()).orElse(null);
+            if (player == null) {
+                forget(line, entry.id());
+                continue;
+            }
+            if (isOn(player, line.server)) {
+                arrived(line, player);
+                continue;
+            }
+            if (!line.window.tryTake(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend())) {
+                return;
+            }
+            send(line, server, entry, player, now);
+            free--;
+        }
+    }
+
+    private void send(Line line, RegisteredServer server, WaitingLine.Entry entry, Player player, long now) {
+        entry.startSending(now);
+        line.dirty = true;
+        ownConnections.put(player.getUniqueId(), line.server);
+        long last = lastSendingNotice.getOrDefault(player.getUniqueId(), 0L);
+        if (now - last >= NOTICE_SPACING_MILLIS) {
+            lastSendingNotice.put(player.getUniqueId(), now);
+            message(player, "sending", line);
+        }
+        UUID id = player.getUniqueId();
+        player.createConnectionRequest(server).connect()
+            .whenComplete((result, error) -> run(() -> onSendResult(line, id, result, error)));
+    }
+
+    private void onSendResult(Line line, UUID id, ConnectionRequestBuilder.Result result, Throwable error) {
+        ownConnections.remove(id, line.server);
+        long now = System.currentTimeMillis();
+        WaitingLine.Entry entry = line.waiting.get(id);
+        if (entry == null || !entry.sending()) {
+            return;
+        }
+        line.dirty = true;
+        Player player = proxy.getPlayer(id).orElse(null);
+        if (player == null) {
+            forget(line, id);
+            return;
+        }
+        if (error != null || result == null) {
+            // le proxy n'a pas pu joindre le serveur : la faute n'est pas au joueur, il garde sa place
+            entry.sendingAborted(0);
+            if (line.health.unreachable(now)) {
+                logger.info("{} injoignable : les joueurs attendent sa réouverture ({} en file).", line.server, line.waiting.size());
+            }
+            return;
+        }
+        switch (result.getStatus()) {
+            case SUCCESS, ALREADY_CONNECTED -> arrived(line, player);
+            case CONNECTION_IN_PROGRESS -> entry.sendingAborted(now + 1000);
+            case CONNECTION_CANCELLED -> refused(line, entry, player, messages.get("reasons.cancelled"), now);
+            case SERVER_DISCONNECTED -> refused(line, entry, player, reason(result), now);
+        }
+    }
+
+    /** Le serveur a refusé un joueur de la file. Il laisse passer les suivants et réessaie plus tard. */
+    private void refused(Line line, WaitingLine.Entry entry, Player player, String reason, long now) {
+        if (matches(reason, settings.requeueReasons())) {
+            // le serveur s'arrête pour redémarrer : le joueur garde sa place, la file attend la réouverture
+            entry.sendingAborted(0);
+            if (line.health.unreachable(now)) {
+                logger.info("{} redémarre : les joueurs attendent sa réouverture ({} en file).", line.server, line.waiting.size());
+            }
+            return;
+        }
+        if (matches(reason, settings.removeReasons())) {
+            entry.refused(reason, 0);
+            remove(line, player);
+            message(player, "removed", line, "{reason}", reason);
+            logger.info("{} refusé par {} et sorti de la file : {}", player.getUsername(), line.server, reason);
+            return;
+        }
+        boolean serverWide = line.refusals.serverWide(settings.serverWidePlayers());
+        boolean becomesServerWide = line.refusals.refused(entry.id(), settings.serverWidePlayers(), now,
+            settings.serverWideRetryMillis());
+        if (serverWide) {
+            // le serveur refuse déjà tout le monde : le joueur garde sa place, sans essai compté
+            entry.sendingAborted(0);
+            logger.info("{} refuse toujours les connexions ({}) : nouvel essai dans {} s.", line.server, reason,
+                settings.serverWideRetryMillis() / 1000);
+            return;
+        }
+        entry.refused(reason, now + settings.retryAfterMillis());
+        if (becomesServerWide) {
+            for (UUID other : line.refusals.players()) {
+                WaitingLine.Entry otherEntry = line.waiting.get(other);
+                if (otherEntry != null) {
+                    otherEntry.forgiveLastFailure();
+                }
+            }
+            logger.warn("{} a refusé {} joueurs d'affilée (dernière raison : {}) : la file s'arrête, un essai toutes les {} s.",
+                line.server, line.refusals.players().size(), reason, settings.serverWideRetryMillis() / 1000);
+            return;
+        }
+        if (entry.failures() >= settings.maxRefusals()) {
+            remove(line, player);
+            message(player, "removed-after-refusals", line, "{reason}", reason, "{count}", String.valueOf(entry.failures()));
+            logger.info("{} refusé {} fois par {} et sorti de la file : {}", player.getUsername(), entry.failures(),
+                line.server, reason);
+            return;
+        }
+        message(player, "refused", line, "{reason}", reason, "{seconds}", String.valueOf(settings.retryAfterMillis() / 1000));
+        logger.info("{} refusé par {} ({}/{}), les suivants passent : {}", player.getUsername(), line.server,
+            entry.failures(), settings.maxRefusals(), reason);
+    }
+
+    private void expireStuckSends(Line line, long now) {
+        for (WaitingLine.Entry entry : line.waiting.entries()) {
+            if (entry.sending() && now - entry.sendingSince() > SENDING_TIMEOUT_MILLIS) {
+                ownConnections.remove(entry.id(), line.server);
+                entry.sendingAborted(0);
+                line.dirty = true;
+            }
+        }
+        line.directSends.values().removeIf(at -> now - at > SENDING_TIMEOUT_MILLIS);
+    }
+
+    // ------------------------------------------------------------------ entrées dans la file
+
+    /**
+     * Décision prise sur le fil de SHQueue ; l'événement reprend ensuite (et tout de suite si SHQueue s'arrête).
+     */
+    void decideThenResume(ServerPreConnectEvent event, Runnable resume) {
+        try {
+            thread.execute(() -> {
+                try {
+                    decide(event);
+                } catch (Throwable t) {
+                    logger.error("Erreur dans SHQueue", t);
+                } finally {
+                    resume.run();
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            resume.run();
+        }
+    }
+
+    /**
+     * Connexion vers un serveur à file (menu, PNJ, /server, /rejoindre d'un serveur de jeu, autre plugin) : elle passe
+     * si personne n'attend et que le serveur peut recevoir, sinon le joueur entre en file à la place.
+     */
+    private void decide(ServerPreConnectEvent event) {
+        Player player = event.getPlayer();
+        RegisteredServer target = event.getResult().getServer().orElse(null);
+        if (!event.getResult().isAllowed() || target == null || !player.isActive()) {
+            return;
+        }
+        Line line = lines.get(target.getServerInfo().getName().toLowerCase(Locale.ROOT));
+        if (line == null || isOwnConnection(player.getUniqueId(), line.server)) {
+            return;
+        }
+        // première connexion au réseau : jamais retenue (le joueur n'aurait nulle part où attendre)
+        if (player.getCurrentServer().isEmpty() || bypass(player)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (line.waiting.contains(player.getUniqueId())) {
+            event.setResult(ServerPreConnectEvent.ServerResult.denied());
+            noticeQueued(player, line, now);
+            return;
+        }
+        if (canEnterNow(line, now)) {
+            line.window.tryTake(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend());
+            return;
+        }
+        event.setResult(ServerPreConnectEvent.ServerResult.denied());
+        enqueue(line, player, now, Source.CONNECTION);
+    }
+
+    /** /rejoindre, raccourci ou /shqueue send : le joueur veut aller sur ce serveur. */
+    void request(Player player, String serverName, CommandSource admin) {
+        run(() -> {
+            if (!player.isActive()) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            Source source = admin == null ? Source.COMMAND : Source.ADMIN;
+            RegisteredServer target = proxy.getServer(serverName).orElse(null);
+            if (target == null) {
+                message(admin == null ? player : admin, "unknown-server", null, "{name}", serverName);
+                return;
+            }
+            if (source == Source.COMMAND) {
+                long last = lastCommand.getOrDefault(player.getUniqueId(), 0L);
+                if (now - last < settings.commandCooldownMillis()) {
+                    message(player, "too-fast", null);
+                    return;
+                }
+                lastCommand.put(player.getUniqueId(), now);
+            }
+            String name = target.getServerInfo().getName();
+            Line line = lines.get(name.toLowerCase(Locale.ROOT));
+            String shown = line == null ? name : line.settings.displayName();
+            if (isOn(player, name)) {
+                message(admin == null ? player : admin, admin == null ? "already-connected" : "admin.already-there", null,
+                    "{server}", shown, "{player}", player.getUsername());
+                return;
+            }
+            if (admin != null) {
+                message(admin, "admin.sent", null, "{server}", shown, "{player}", player.getUsername());
+            }
+            if (line == null) {
+                // serveur sans file : envoi direct, le proxy affiche lui-même un échec
+                player.createConnectionRequest(target).fireAndForget();
+                return;
+            }
+            if (line.waiting.contains(player.getUniqueId())) {
+                lastNotice.put(player.getUniqueId(), now);
+                sendQueuedNotice(player, line);
+                return;
+            }
+            if (bypass(player) && line.health.answering()) {
+                player.createConnectionRequest(target).fireAndForget();
+                return;
+            }
+            if (canEnterNow(line, now)) {
+                line.window.tryTake(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend());
+                sendDirect(line, target, player, now);
+                return;
+            }
+            enqueue(line, player, now, source);
+        });
+    }
+
+    private boolean canEnterNow(Line line, long now) {
+        return status(line, now) == Status.ONLINE
+            && line.waiting.firstEligible(now) == null
+            && line.window.available(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend());
+    }
+
+    private void enqueue(Line line, Player player, long now, Source source) {
+        UUID id = player.getUniqueId();
+        Line previous = queuedIn.get(id);
+        if (previous != null && previous != line) {
+            previous.waiting.remove(id);
+            previous.dirty = true;
+            message(player, "left-other", previous);
+        }
+        int priority = priority(player);
+        line.waiting.add(id, player.getUsername(), priority, now);
+        queuedIn.put(id, line);
+        line.dirty = true;
+        lastNotice.put(id, now);
+        if (source == Source.REQUEUE) {
+            message(player, "requeued", line);
+        } else {
+            sendJoinedNotice(player, line, "joined");
+        }
+        refresh(line, now);
+    }
+
+    /** Personne n'attendait : le joueur part tout de suite, sans entrer en file. */
+    private void sendDirect(Line line, RegisteredServer target, Player player, long now) {
+        UUID id = player.getUniqueId();
+        line.directSends.put(id, now);
+        ownConnections.put(id, line.server);
+        player.createConnectionRequest(target).connect()
+            .whenComplete((result, error) -> run(() -> onDirectResult(line, id, result, error)));
+    }
+
+    private void onDirectResult(Line line, UUID id, ConnectionRequestBuilder.Result result, Throwable error) {
+        ownConnections.remove(id, line.server);
+        line.directSends.remove(id);
+        Player player = proxy.getPlayer(id).orElse(null);
+        if (player == null || lines.get(line.server) != line) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (error != null || result == null) {
+            if (line.health.unreachable(now)) {
+                logger.info("{} injoignable : les joueurs attendent sa réouverture.", line.server);
+            }
+            if (!line.waiting.contains(id)) {
+                enqueue(line, player, now, Source.COMMAND);
+            }
+            return;
+        }
+        switch (result.getStatus()) {
+            case SUCCESS, ALREADY_CONNECTED -> line.refusals.success();
+            case CONNECTION_IN_PROGRESS -> {
+                // une autre connexion du joueur est en cours : elle décide
+            }
+            case CONNECTION_CANCELLED -> message(player, "refused-direct", line, "{reason}", messages.get("reasons.cancelled"));
+            case SERVER_DISCONNECTED -> {
+                String reason = reason(result);
+                if (matches(reason, settings.requeueReasons())) {
+                    line.health.unreachable(now);
+                    if (!line.waiting.contains(id)) {
+                        enqueue(line, player, now, Source.COMMAND);
+                    }
+                    return;
+                }
+                if (!matches(reason, settings.removeReasons())) {
+                    line.refusals.refused(id, settings.serverWidePlayers(), now, settings.serverWideRetryMillis());
+                }
+                message(player, "refused-direct", line, "{reason}", reason);
+                logger.info("{} refusé par {} : {}", player.getUsername(), line.server, reason);
+            }
+        }
+    }
+
+    /**
+     * Priorité d'un joueur : la plus haute entre ses permissions sur le proxy et celles que les serveurs de jeu ont
+     * transmises (leur LuckPerms est partagé, celui du proxy est séparé). Bypass : devant tout le monde.
+     */
+    private int priority(Player player) {
+        if (bypass(player)) {
+            return Integer.MAX_VALUE;
+        }
+        int best = reportedPriority.getOrDefault(player.getUniqueId(), 0);
+        for (int level = settings.priorityMaxLevel(); level > best; level--) {
+            if (player.hasPermission(QueueProtocol.PRIORITY_PERMISSION + level)) {
+                return level;
+            }
+        }
+        return best;
+    }
+
+    private boolean bypass(Player player) {
+        return reportedBypass.contains(player.getUniqueId()) || player.hasPermission(QueueProtocol.BYPASS_PERMISSION);
+    }
+
+    /**
+     * Droits du joueur lus par un serveur de jeu à son arrivée. On garde le plus haut de la session : un serveur sans
+     * LuckPerms (login) ne fait pas perdre la priorité connue. Un joueur déjà en file change de place s'il le faut.
+     */
+    void reported(Player player, int priority, boolean bypass) {
+        run(() -> {
+            UUID id = player.getUniqueId();
+            if (!player.isActive()) {
+                return;
+            }
+            reportedPriority.merge(id, Math.max(0, priority), Math::max);
+            if (bypass) {
+                reportedBypass.add(id);
+            }
+            Line line = queuedIn.get(id);
+            if (line != null && line.waiting.reprioritize(id, priority(player))) {
+                line.dirty = true;
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ sorties de la file
+
+    /** /quitterfile. */
+    void leave(Player player) {
+        run(() -> {
+            Line line = queuedIn.get(player.getUniqueId());
+            if (line == null) {
+                message(player, "not-queued", null);
+                return;
+            }
+            remove(line, player);
+            message(player, "left", line);
+        });
+    }
+
+    private void arrived(Line line, Player player) {
+        remove(line, player);
+        line.refusals.success();
+    }
+
+    private void remove(Line line, Player player) {
+        UUID id = player.getUniqueId();
+        line.waiting.remove(id);
+        line.dirty = true;
+        if (queuedIn.get(id) == line) {
+            queuedIn.remove(id);
+        }
+        display.hide(player);
+    }
+
+    private void forget(Line line, UUID id) {
+        line.waiting.remove(id);
+        line.dirty = true;
+        if (queuedIn.get(id) == line) {
+            queuedIn.remove(id);
+        }
+        display.forget(id);
+    }
+
+    // ------------------------------------------------------------------ événements du proxy
+
+    /** Expulsé d'un serveur à file avec une raison de redémarrage : il y retournera, en file, dès son arrivée ailleurs. */
+    void kicked(Player player, String server, Component reason) {
+        run(() -> {
+            if (!settings.requeueOnKick() || !lines.containsKey(server.toLowerCase(Locale.ROOT))) {
+                return;
+            }
+            String text = Text.plain(reason, 400).toLowerCase(Locale.ROOT);
+            if (matches(text, settings.requeueReasons())) {
+                requeue.put(player.getUniqueId(), new Requeue(server.toLowerCase(Locale.ROOT), System.currentTimeMillis()));
+            }
+        });
+    }
+
+    /** Le joueur vient d'arriver sur un serveur. */
+    void connected(Player player, String server) {
+        run(() -> {
+            if (!player.isActive()) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            UUID id = player.getUniqueId();
+            Line line = queuedIn.get(id);
+            if (line != null) {
+                if (line.server.equalsIgnoreCase(server)) {
+                    arrived(line, player);
+                } else {
+                    display.reattach(player);
+                }
+            }
+            Requeue mark = requeue.remove(id);
+            if (mark == null || now - mark.at() > REQUEUE_WINDOW_MILLIS || mark.server().equalsIgnoreCase(server)) {
+                return;
+            }
+            Line target = lines.get(mark.server());
+            if (target == null || target.waiting.contains(id)) {
+                return;
+            }
+            // toujours par la file : le serveur qui vient d'expulser pour un redémarrage répond peut-être encore,
+            // la file attend qu'il soit vraiment rouvert (ou envoie au prochain créneau s'il n'a jamais fermé)
+            enqueue(target, player, now, Source.REQUEUE);
+        });
+    }
+
+    /** Le joueur a quitté le proxy. */
+    void disconnected(UUID id) {
+        run(() -> {
+            Line line = queuedIn.remove(id);
+            if (line != null) {
+                line.waiting.remove(id);
+                line.dirty = true;
+            }
+            for (Line other : lines.values()) {
+                other.directSends.remove(id);
+            }
+            display.forget(id);
+            ownConnections.remove(id);
+            requeue.remove(id);
+            lastCommand.remove(id);
+            lastNotice.remove(id);
+            lastSendingNotice.remove(id);
+            reportedPriority.remove(id);
+            reportedBypass.remove(id);
+        });
+    }
+
+    void hideAll() {
+        run(() -> display.hideAll(id -> proxy.getPlayer(id).orElse(null)));
+    }
+
+    // ------------------------------------------------------------------ affichage
+
+    private void refresh(Line line, long now) {
+        if (!display.enabled()) {
+            return;
+        }
+        Status status = status(line, now);
+        int size = line.waiting.size();
+        int position = 0;
+        BossBar.Color waiting = enumValue(BossBar.Color.class, settings.bossbarColorWaiting(), BossBar.Color.YELLOW);
+        BossBar.Color closed = enumValue(BossBar.Color.class, settings.bossbarColorClosed(), BossBar.Color.RED);
+        BossBar.Color sending = enumValue(BossBar.Color.class, settings.bossbarColorSending(), BossBar.Color.GREEN);
+        for (WaitingLine.Entry entry : line.waiting.entries()) {
+            position++;
+            Player player = proxy.getPlayer(entry.id()).orElse(null);
+            if (player == null) {
+                continue;
+            }
+            float progress = 1f - (position - 1f) / Math.max(1, entry.joinPosition());
+            String text;
+            BossBar.Color color;
+            if (entry.sending()) {
+                text = bar("sending", line, position, size, now);
+                color = sending;
+                progress = 1f;
+            } else if (entry.retryAt() > now) {
+                text = bar("retry", line, position, size, now, "{seconds}",
+                    String.valueOf(Math.max(1, (entry.retryAt() - now + 999) / 1000)));
+                color = closed;
+            } else if (status == Status.ONLINE) {
+                text = bar("online", line, position, size, now, "{eta}", eta(line, position));
+                color = waiting;
+            } else {
+                text = bar(status.key(), line, position, size, now);
+                color = status == Status.FULL ? waiting : closed;
+            }
+            display.update(player, text, color, progress);
+        }
+    }
+
+    private String bar(String key, Line line, int position, int size, long now, String... extra) {
+        String[] base = {
+            "{server}", line.settings.displayName(),
+            "{position}", String.valueOf(position),
+            "{size}", String.valueOf(size)
+        };
+        String[] all = new String[base.length + extra.length];
+        System.arraycopy(base, 0, all, 0, base.length);
+        System.arraycopy(extra, 0, all, base.length, extra.length);
+        return messages.get("bossbar." + key, all);
+    }
+
+    /** Temps estimé : la cadence réglée, arrondie à 5 s sous la minute, à la minute au-dessus. */
+    private String eta(Line line, int position) {
+        long batches = (position + line.settings.playersPerSend() - 1L) / line.settings.playersPerSend();
+        long seconds = Math.max(1, Math.round(batches * line.settings.sendIntervalMillis() / 1000.0));
+        if (seconds < 60) {
+            long rounded = Math.max(5, ((seconds + 4) / 5) * 5);
+            return messages.get("eta.seconds", "{seconds}", String.valueOf(rounded));
+        }
+        return messages.get("eta.minutes", "{minutes}", String.valueOf((seconds + 59) / 60));
+    }
+
+    // ------------------------------------------------------------------ messages
+
+    private void noticeQueued(Player player, Line line, long now) {
+        long last = lastNotice.getOrDefault(player.getUniqueId(), 0L);
+        if (now - last >= NOTICE_SPACING_MILLIS) {
+            lastNotice.put(player.getUniqueId(), now);
+            sendQueuedNotice(player, line);
+        }
+    }
+
+    private void sendQueuedNotice(Player player, Line line) {
+        sendJoinedNotice(player, line, "already-queued");
+    }
+
+    private void sendJoinedNotice(Player player, Line line, String key) {
+        int position = line.waiting.position(player.getUniqueId());
+        String text = messages.get(key,
+            "{server}", line.settings.displayName(),
+            "{position}", String.valueOf(position),
+            "{size}", String.valueOf(line.waiting.size()));
+        if (text.isEmpty()) {
+            return;
+        }
+        Component button = Text.legacy(messages.get("leave-button.text"))
+            .hoverEvent(HoverEvent.showText(Text.legacy(messages.get("leave-button.hover"))))
+            .clickEvent(ClickEvent.runCommand("/" + messages.get("leave-button.command")));
+        player.sendMessage(Text.render(text, Map.of("{leave-button}", button)));
+    }
+
+    /** Message de messages.yml ; {server} est le nom affiché de la file, {reason} et {player} restent du texte brut. */
+    private void message(CommandSource target, String key, Line line, String... replacements) {
+        List<String> plain = new ArrayList<>();
+        Map<String, Component> components = new HashMap<>();
+        for (int i = 0; i + 1 < replacements.length; i += 2) {
+            if (replacements[i].equals("{reason}") || replacements[i].equals("{player}") || replacements[i].equals("{name}")) {
+                components.put(replacements[i], Component.text(replacements[i + 1]));
+            } else {
+                plain.add(replacements[i]);
+                plain.add(replacements[i + 1]);
+            }
+        }
+        if (line != null && !plain.contains("{server}")) {
+            plain.add("{server}");
+            plain.add(line.settings.displayName());
+        }
+        String text = messages.get(key, plain.toArray(String[]::new));
+        if (!text.isEmpty()) {
+            target.sendMessage(Text.render(text, components));
+        }
+    }
+
+    // ------------------------------------------------------------------ administration
+
+    /** /shqueue list. */
+    void list(CommandSource source) {
+        run(() -> {
+            long now = System.currentTimeMillis();
+            message(source, "admin.list-header", null);
+            if (lines.isEmpty()) {
+                message(source, "admin.list-none", null);
+                return;
+            }
+            for (Line line : lines.values()) {
+                Status status = status(line, now);
+                int online = proxy.getServer(line.server).map(s -> s.getPlayersConnected().size()).orElse(0);
+                int max = maxPlayers(line);
+                message(source, "admin.list-queue", line,
+                    "{status}", messages.get("status." + status.key()),
+                    "{online}", String.valueOf(online),
+                    "{max}", max > 0 ? String.valueOf(max) : "?",
+                    "{size}", String.valueOf(line.waiting.size()));
+                if (!line.waiting.isEmpty()) {
+                    List<String> names = new ArrayList<>();
+                    for (WaitingLine.Entry entry : line.waiting.entries()) {
+                        if (names.size() == LIST_MAX_NAMES) {
+                            break;
+                        }
+                        names.add(entry.priority() > 0 && entry.priority() < Integer.MAX_VALUE
+                            ? entry.name() + " (" + entry.priority() + ")" : entry.name());
+                    }
+                    int more = line.waiting.size() - names.size();
+                    String joined = String.join(", ", names) + (more > 0 ? " " + messages.get("admin.list-more", "{count}", String.valueOf(more)) : "");
+                    message(source, "admin.list-players", line, "{player}", joined);
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ outils
+
+    private static boolean isOn(Player player, String server) {
+        return player.getCurrentServer().map(c -> c.getServerInfo().getName().equalsIgnoreCase(server)).orElse(false);
+    }
+
+    private static boolean matches(String text, List<String> parts) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        for (String part : parts) {
+            if (lower.contains(part)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String reason(ConnectionRequestBuilder.Result result) {
+        Optional<Component> reason = result.getReasonComponent();
+        String text = reason.map(c -> Text.plain(c, REASON_MAX_LENGTH)).orElse("");
+        return text.isEmpty() ? messages.get("reasons.unknown") : text;
+    }
+
+    private static <E extends Enum<E>> E enumValue(Class<E> type, String name, E fallback) {
+        try {
+            return Enum.valueOf(type, name.trim().toUpperCase(Locale.ROOT));
+        } catch (RuntimeException e) {
+            return fallback;
+        }
+    }
+}

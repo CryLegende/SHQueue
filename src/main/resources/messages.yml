@@ -1,0 +1,75 @@
+# SHQueue - textes (proxy)
+# Codes & et couleurs &#RRGGBB. Un texte vide n'est pas envoyé.
+# Variables : {server} nom affiché du serveur (display-name de config.yml), {position} et {size} place et longueur de
+# la file, {eta} temps estimé, {seconds} secondes, {reason} raison donnée par le serveur, {count} nombre,
+# {name} nom tapé, {player} joueur, {leave-button} bouton pour quitter la file.
+
+joined: "&7&l« &e&lSH &8&l» &7Vous êtes en file d'attente pour {server}&7 : position &e{position}&7 sur &e{size}&7. {leave-button}"
+already-queued: "&7&l« &e&lSH &8&l» &7Vous êtes déjà en file d'attente pour {server}&7 : position &e{position}&7 sur &e{size}&7. {leave-button}"
+requeued: "&7&l« &e&lSH &8&l» {server} &7redémarre : vous êtes en file d'attente et y retournerez dès sa réouverture."
+left-other: "&7&l« &e&lSH &8&l» &7Vous quittez la file d'attente de {server}&7."
+left: "&7&l« &a&lSH &8&l» &7Vous avez quitté la file d'attente de {server}&7."
+not-queued: "&7&l« &c&lSH &8&l» &7Vous n'êtes dans aucune file d'attente."
+sending: "&7&l« &a&lSH &8&l» &7C'est votre tour : connexion à {server}&7..."
+refused: "&7&l« &6&lSH &8&l» {server} &7a refusé votre connexion : &6{reason}&7. Les joueurs suivants passent, nouvel essai dans &6{seconds} s&7."
+removed: "&7&l« &c&lSH &8&l» &7Vous quittez la file d'attente de {server}&7 : &c{reason}"
+removed-after-refusals: "&7&l« &c&lSH &8&l» {server} &7a refusé votre connexion &c{count} fois &7: &c{reason}&7. Vous quittez la file d'attente."
+refused-direct: "&7&l« &c&lSH &8&l» {server} &7a refusé votre connexion : &c{reason}"
+already-connected: "&7&l« &c&lSH &8&l» &7Vous êtes déjà sur {server}&7."
+unknown-server: "&7&l« &c&lSH &8&l» &7Le serveur &c{name} &7n'existe pas."
+too-fast: "&7&l« &c&lSH &8&l» &7Patientez un instant avant de recommencer."
+join-usage: "&7&l« &c&lSH &8&l» &7Utilisation : &c/rejoindre <serveur>"
+player-only: "&7&l« &c&lSH &8&l» &7Commande réservée aux joueurs."
+
+# Raisons quand le serveur n'en donne pas
+reasons:
+  cancelled: "connexion annulée par le proxy"
+  unknown: "raison inconnue"
+
+# Bouton à la fin de « joined » et « already-queued »
+leave-button:
+  text: "&c&l[Quitter la file]"
+  hover: "&7Cliquez pour quitter la file d'attente"
+  command: "quitterfile"
+
+# Barre de boss des joueurs en file, selon l'état du serveur
+bossbar:
+  online: "&7File d'attente {server} &8· &7position &f{position}&7/&f{size} &8· &7environ &f{eta}"
+  full: "&7File d'attente {server} &8· &6serveur complet &8· &7position &f{position}&7/&f{size}"
+  starting: "&7File d'attente {server} &8· &6démarrage en cours &8· &7position &f{position}&7/&f{size}"
+  restarting: "&7File d'attente {server} &8· &credémarrage en cours &8· &7position &f{position}&7/&f{size}"
+  offline: "&7File d'attente {server} &8· &chors ligne &8· &7position &f{position}&7/&f{size}"
+  refusing: "&7File d'attente {server} &8· &cn'accepte personne pour le moment &8· &7position &f{position}&7/&f{size}"
+  unknown: "&7File d'attente {server} &8· &7position &f{position}&7/&f{size}"
+  sending: "&aConnexion à {server}&a..."
+  retry: "&7File d'attente {server} &8· &6refusé, nouvel essai dans &f{seconds} s"
+
+# Temps estimé ({eta})
+eta:
+  seconds: "{seconds} s"
+  minutes: "{minutes} min"
+
+# État d'un serveur dans /shqueue list
+status:
+  online: "&aen ligne"
+  full: "&6complet"
+  starting: "&6démarre"
+  restarting: "&credémarre"
+  offline: "&chors ligne"
+  refusing: "&crefuse les joueurs"
+  unknown: "&7pas encore interrogé"
+
+admin:
+  no-permission: "&7&l« &c&lSH &8&l» &7Vous n'avez pas la permission de faire cela."
+  usage: "&7&l« &c&lSH &8&l» &7Utilisation : &c/shqueue <{subcommands}>"
+  send-usage: "&7&l« &c&lSH &8&l» &7Utilisation : &c/shqueue send <joueur> <serveur>"
+  player-not-found: "&7&l« &c&lSH &8&l» &c{name} &7n'est pas connecté."
+  sent: "&7&l« &a&lSH &8&l» &a{player} &7demande {server}&7 : en file s'il ne peut pas entrer tout de suite."
+  already-there: "&7&l« &c&lSH &8&l» &c{player} &7est déjà sur {server}&7."
+  reloaded: "&7&l« &a&lSH &8&l» &7config.yml et messages.yml rechargés, les joueurs en file gardent leur place."
+  reload-error: "&7&l« &c&lSH &8&l» &7Rechargement annulé, &c{file} &7est illisible : &c{error}"
+  list-header: "&7&l« &e&lSH &8&l» &7Files d'attente :"
+  list-none: "&7  Aucune file dans config.yml."
+  list-queue: "&7 - {server} &7({status}&7, &f{online}&7/&f{max} &7joueurs) : &e{size} &7en file"
+  list-players: "&7   {player}"
+  list-more: "et {count} autres"

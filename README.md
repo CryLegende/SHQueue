@@ -1,0 +1,83 @@
+<div align="center">
+
+<img src="assets/logo.png" alt="SkyHand" width="140">
+
+# SHQueue
+
+*Files d'attente pour entrer sur les serveurs du réseau*
+
+<img src="https://img.shields.io/badge/Paper%20%C2%B7%20Velocity-26.3-f2a900?style=for-the-badge" alt="Paper · Velocity 26.3"> <img src="https://img.shields.io/badge/Java-25-e76f00?style=for-the-badge" alt="Java 25"> <img src="https://img.shields.io/badge/SkyHand-Opale%20%C2%B7%20Lobby%20%C2%B7%20Login%20%C2%B7%20Proxy-3aa655?style=for-the-badge" alt="SkyHand Opale · Lobby · Login · Proxy">
+
+</div>
+
+---
+
+## Présentation
+
+Files d'attente pour entrer sur les serveurs du réseau
+
+Le même jar se pose sur le proxy Velocity, qui tient les files, et sur les serveurs de jeu, qui fournissent `/rejoindre` aux menus, PNJ et objets.
+
+- **Une seule porte.** Toute connexion vers un serveur qui a une file y passe, d'où qu'elle vienne : `/rejoindre`, un raccourci comme `/opale`, un menu, un PNJ, `/server`, un autre plugin. Le joueur entre tout de suite si personne n'attend et que le serveur peut le recevoir ; sinon il entre en file et attend son tour là où il est.
+- **Cadence réglable.** La file avance de quelques joueurs à intervalle régulier, la priorité la plus haute devant, l'ordre d'arrivée entre priorités égales.
+- **Serveur fermé, qui démarre ou plein.** La file attend, puis repart un peu après la réouverture. Un joueur expulsé pour un redémarrage est remis en file dès son arrivée sur le serveur de repli.
+- **Un joueur refusé ne bloque personne.** Les suivants passent pendant qu'il attend son nouvel essai ; après plusieurs refus d'affilée il sort de la file avec la raison donnée par le serveur. Si plusieurs joueurs différents sont refusés d'affilée (liste blanche, démarrage), la file s'arrête et réessaie avec un seul joueur de temps en temps, sans sortir personne.
+- **Ce que voit le joueur.** Une barre de boss avec sa place, l'état du serveur et le temps estimé ; un message à l'entrée en file avec un bouton pour la quitter.
+- **Priorités.** `shqueue.priority.<n>` dans le LuckPerms des serveurs de jeu : le serveur la transmet au proxy à l'arrivée du joueur.
+
+Rien n'attend sur un fil du proxy : interrogations des serveurs, envois et décisions passent par un fil à part.
+
+Utilisé sur : **Opale · Lobby · Login · Proxy**.
+
+## Dépendances
+
+- Aucune. LuckPerms (serveurs de jeu et proxy) pour les priorités et le bypass.
+
+## Commandes
+
+| Commande | Alias | Description | Permission |
+|---|---|---|---|
+| `/rejoindre [serveur]` | `/joinq`, `/queue`, `/joinqueue` | Entrer dans la file d'un serveur (serveur sans file : envoi direct). Sans nom : la file `default-queue`. Proxy, et serveurs de jeu pour les menus, PNJ et objets. | — |
+| `/quitterfile` | `/leavequeue`, `/leaveq` | Quitter la file d'attente (proxy). | — |
+| `/<raccourci>` | — | Comme `/rejoindre <serveur>`, un par entrée de `shortcuts` (proxy). | — |
+| `/shqueue reload` | — | Relit `config.yml` et `messages.yml` ; les joueurs en file gardent leur place. Un fichier illisible annule le rechargement. | `shqueue.admin.reload` |
+| `/shqueue list` | — | Files, état des serveurs, joueurs en attente avec leur priorité. | `shqueue.admin.list` |
+| `/shqueue send <joueur> <serveur>` | — | Met un joueur dans la file d'un serveur, ou l'y envoie si personne n'attend. | `shqueue.admin.send` |
+
+`/shqueue` n'existe que sur le proxy ; depuis un serveur de jeu : `proxycommand shqueue ...`.
+
+## Permissions
+
+| Permission | Description | Par défaut |
+|---|---|---|
+| `shqueue.priority.<n>` | Priorité `n` dans les files, la plus haute compte (LuckPerms des serveurs de jeu, transmise au proxy, ou LuckPerms du proxy) | — |
+| `shqueue.bypass` | Entrer sans passer par la file, même quand le serveur est plein | `op` |
+| `shqueue.admin` | Tout `/shqueue` (parent de `shqueue.admin.reload`, `.list`, `.send`, sur le proxy) | — |
+
+## Configuration
+
+Fichiers par défaut, avec des valeurs d'exemple. Cliquez sur un fichier pour l'ouvrir :
+
+<pre>
+plugins/shqueue/   (proxy ; rien à régler sur les serveurs de jeu)
+├── <a href="src/main/resources/config.yml">config.yml</a>     files, cadence, états des serveurs, refus, retour en file, barre de boss
+└── <a href="src/main/resources/messages.yml">messages.yml</a>   messages, barre de boss, /shqueue
+</pre>
+
+## Compilation
+
+Java 25 et Maven :
+
+```bash
+mvn clean package
+```
+
+Le jar est généré dans `target/`.
+
+---
+
+<div align="center">
+
+<sub>Développé par <b>Cry_Legende</b> pour le serveur <b>SkyHand</b> · Tous droits réservés</sub>
+
+</div>

@@ -1,0 +1,118 @@
+# SHQueue - files d'attente pour entrer sur les serveurs du réseau
+#
+# Le même jar va sur le proxy Velocity (les files) et sur les serveurs de jeu (/rejoindre pour les menus, PNJ et
+# objets). Ce fichier n'existe que sur le proxy : les serveurs de jeu n'ont rien à régler.
+#
+# Fonctionnement :
+#   - Un serveur listé dans « queues » a une file. Toute connexion vers lui y passe, d'où qu'elle vienne (/rejoindre,
+#     raccourci, menu, PNJ, /server, autre plugin) : le joueur entre tout de suite si personne n'attend et que le
+#     serveur peut le recevoir, sinon il entre en file et attend son tour là où il est.
+#   - La file avance de « players-per-send » joueurs toutes les « send-interval-seconds » secondes, la priorité la plus
+#     haute devant, l'ordre d'arrivée entre priorités égales.
+#   - Serveur fermé, en cours de démarrage ou plein : la file attend. Après sa réouverture, elle repart au bout de
+#     « ready-after-seconds ».
+#   - Un joueur refusé par le serveur ne bloque personne : les suivants passent, il réessaie plus tard et sort de la
+#     file après « max-refusals » refus d'affilée. Plusieurs joueurs différents refusés d'affilée : le serveur refuse
+#     tout le monde (liste blanche, démarrage...), la file s'arrête et réessaie avec un seul joueur de temps en temps.
+#   - Un joueur expulsé d'un serveur à file pour un redémarrage y est remis en file dès son arrivée sur le serveur de
+#     repli (« try » de velocity.toml).
+#   - Chaque joueur en file voit une barre de boss : sa place, l'état du serveur, le temps estimé.
+#
+# Commandes des joueurs (sans permission) :
+#   /rejoindre [serveur]        alias /joinq, /queue, /joinqueue
+#                               Entrer dans la file d'un serveur (serveur sans file : envoi direct). Sans nom : la file
+#                               « default-queue ». Existe aussi sur les serveurs de jeu, pour les menus, PNJ et objets.
+#   /quitterfile                alias /leavequeue, /leaveq
+#                               Quitter la file d'attente.
+#   /<raccourci>                Comme /rejoindre <serveur> (liste « shortcuts »).
+#
+# Administration (proxy, depuis les serveurs de jeu : proxycommand shqueue ...) :
+#   /shqueue reload             Relit config.yml et messages.yml ; les joueurs en file gardent leur place. Un fichier
+#                               illisible annule le rechargement et l'ancienne configuration reste active.
+#                                                                                       shqueue.admin.reload
+#   /shqueue list               Files, état des serveurs, joueurs en attente (priorité entre parenthèses).
+#                                                                                       shqueue.admin.list
+#   /shqueue send <joueur> <serveur>
+#                               Met un joueur dans la file d'un serveur (ou l'y envoie si personne n'attend).
+#                                                                                       shqueue.admin.send
+#
+# Permissions :
+#   shqueue.priority.<n>        Priorité n dans les files ; la plus haute compte. À donner dans le LuckPerms des serveurs
+#                               de jeu (lp user/group ... permission set shqueue.priority.<n>) : à l'arrivée du joueur,
+#                               le serveur la transmet au proxy. Celle du LuckPerms du proxy compte aussi (1 à
+#                               « priority.max-level »).
+#   shqueue.bypass              Entre sans passer par la file, même quand le serveur est plein (serveurs de jeu ou proxy).
+#   shqueue.admin               Tout /shqueue, ou une sous-commande précise : shqueue.admin.<sous-commande> (proxy).
+#
+# Textes : messages.yml.
+
+# Serveurs qui ont une file (nom dans velocity.toml)
+queues:
+  jeu:
+    # Nom montré aux joueurs
+    display-name: "&6Jeu"
+    # Joueurs envoyés à chaque fois, et les secondes entre deux envois
+    players-per-send: 1
+    send-interval-seconds: 5.0
+    # Places du serveur ; -1 : son max-players
+    max-players: -1
+
+# File de /rejoindre tapée sans nom de serveur ; vide : le nom est obligatoire
+default-queue: jeu
+
+# Commandes du proxy qui mettent dans la file d'un serveur : /jeu = /rejoindre jeu
+shortcuts:
+  - jeu
+
+server-status:
+  # Secondes entre deux interrogations d'un serveur à file (la demande d'état de la liste des serveurs)
+  ping-interval-seconds: 1.0
+  # Secondes sans réponse avant qu'une interrogation compte comme manquée
+  ping-timeout-seconds: 2.5
+  # Interrogations manquées d'affilée avant que le serveur compte comme fermé (un pic de charge ne le ferme pas)
+  down-after-missed-pings: 3
+  # Secondes entre la réouverture d'un serveur et le premier joueur envoyé : il finit de démarrer
+  ready-after-seconds: 8
+  # Serveur fermé depuis moins longtemps (secondes) : affiché « redémarre » ; au-delà : « hors ligne »
+  restarting-max-seconds: 180
+
+refusals:
+  # Secondes avant un nouvel essai pour un joueur refusé (les suivants passent pendant ce temps)
+  retry-after-seconds: 10
+  # Refus d'affilée avant qu'il sorte de la file, avec la raison donnée par le serveur
+  max-refusals: 3
+  # Refus qui sortent le joueur de la file au premier coup : morceaux du message du serveur, sans majuscules
+  remove-reasons:
+    - banned
+    - banni
+    - blacklisted
+  # Joueurs différents refusés d'affilée (sans aucune entrée entre eux) : le serveur refuse tout le monde. Ces refus
+  # ne comptent pas pour les joueurs, la file s'arrête et réessaie avec un joueur toutes les ... secondes
+  server-wide-players: 3
+  server-wide-retry-seconds: 30
+
+requeue-on-kick:
+  enabled: true
+  # Morceaux du message d'expulsion, sans majuscules : le joueur expulsé d'un serveur à file y retourne en file
+  reasons:
+    - redémarrage
+    - redémarre
+    - closed
+
+priority:
+  # Plus haute priorité cherchée dans le LuckPerms du proxy : shqueue.priority.1 à shqueue.priority.<max-level>
+  # (celles des serveurs de jeu sont lues telles quelles)
+  max-level: 100
+
+# Secondes minimum entre deux /rejoindre d'un même joueur
+command-cooldown-seconds: 3
+
+bossbar:
+  enabled: true
+  # Couleurs : PINK, BLUE, RED, GREEN, YELLOW, PURPLE, WHITE
+  # En attente, serveur fermé ou joueur refusé, envoi en cours
+  color-waiting: YELLOW
+  color-closed: RED
+  color-sending: GREEN
+  # PROGRESS (pleine), NOTCHED_6, NOTCHED_10, NOTCHED_12, NOTCHED_20 (crantée)
+  overlay: PROGRESS
