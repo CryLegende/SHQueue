@@ -52,7 +52,7 @@ final class QueueService {
     private static final long SENDING_TIMEOUT_MILLIS = 60_000;
     private static final long TICK_MILLIS = 250;
     private static final long DISPLAY_REFRESH_MILLIS = 1000;
-    /** Écart minimum entre deux rappels « déjà en file » ou « envoi » au même joueur. */
+    /** Écart minimum entre deux rappels « déjà en file » au même joueur. */
     private static final long NOTICE_SPACING_MILLIS = 3000;
     private static final int REASON_MAX_LENGTH = 160;
     private static final int LIST_MAX_NAMES = 30;
@@ -98,7 +98,6 @@ final class QueueService {
     private final Map<UUID, Requeue> requeue = new HashMap<>();
     private final Map<UUID, Long> lastCommand = new HashMap<>();
     private final Map<UUID, Long> lastNotice = new HashMap<>();
-    private final Map<UUID, Long> lastSendingNotice = new HashMap<>();
     /** Droits transmis par les serveurs de jeu (session en cours). */
     private final Map<UUID, Integer> reportedPriority = new HashMap<>();
     private final Set<UUID> reportedBypass = new java.util.HashSet<>();
@@ -163,6 +162,9 @@ final class QueueService {
         this.messages = newMessages;
         BossBar.Overlay overlay = enumValue(BossBar.Overlay.class, newSettings.bossbarOverlay(), BossBar.Overlay.PROGRESS);
         display.configure(newSettings.bossbarEnabled(), overlay);
+        if (!newSettings.bossbarEnabled()) {
+            display.hideAll(id -> proxy.getPlayer(id).orElse(null));
+        }
         for (Iterator<Map.Entry<String, Line>> it = lines.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, Line> entry = it.next();
             if (newSettings.queue(entry.getKey()) == null) {
@@ -261,6 +263,9 @@ final class QueueService {
         if (!health.answering()) {
             return now - health.downSince() < settings.restartingMaxMillis() ? Status.RESTARTING : Status.OFFLINE;
         }
+        if (health.awaitingRestart(now, settings.restartKickWaitMillis())) {
+            return Status.RESTARTING;
+        }
         if (health.answeringSince() > 0 && now - health.answeringSince() < settings.readyAfterMillis()) {
             return Status.STARTING;
         }
@@ -323,9 +328,7 @@ final class QueueService {
         entry.startSending(now);
         line.dirty = true;
         ownConnections.put(player.getUniqueId(), line.server);
-        long last = lastSendingNotice.getOrDefault(player.getUniqueId(), 0L);
-        if (now - last >= NOTICE_SPACING_MILLIS) {
-            lastSendingNotice.put(player.getUniqueId(), now);
+        if (entry.takeSendingNotice()) {
             message(player, "sending", line);
         }
         UUID id = player.getUniqueId();
@@ -335,6 +338,10 @@ final class QueueService {
 
     private void onSendResult(Line line, UUID id, ConnectionRequestBuilder.Result result, Throwable error) {
         ownConnections.remove(id, line.server);
+        if (lines.get(line.server) != line) {
+            // file retirée de config.yml entre-temps : plus rien à faire pour elle
+            return;
+        }
         long now = System.currentTimeMillis();
         WaitingLine.Entry entry = line.waiting.get(id);
         if (entry == null || !entry.sending()) {
@@ -347,16 +354,25 @@ final class QueueService {
             return;
         }
         if (error != null || result == null) {
-            // le proxy n'a pas pu joindre le serveur : la faute n'est pas au joueur, il garde sa place
-            entry.sendingAborted(0);
-            if (line.health.unreachable(now)) {
-                logger.info("{} injoignable : les joueurs attendent sa réouverture ({} en file).", line.server, line.waiting.size());
+            if (portClosed(error)) {
+                // le port du serveur refuse les connexions : il est fermé, le joueur garde sa place sans essai compté
+                entry.sendingAborted(0);
+                if (line.health.unreachable(now)) {
+                    logger.info("{} injoignable : les joueurs attendent sa réouverture ({} en file).", line.server, line.waiting.size());
+                }
+                return;
             }
+            // pas de réponse pour ce joueur alors que le serveur répond aux autres : un refus comme un autre
+            refused(line, entry, player, messages.get("reasons.no-answer"), now);
             return;
         }
         switch (result.getStatus()) {
             case SUCCESS, ALREADY_CONNECTED -> arrived(line, player);
-            case CONNECTION_IN_PROGRESS -> entry.sendingAborted(now + 1000);
+            case CONNECTION_IN_PROGRESS -> {
+                // le joueur change déjà de serveur : sa place dans le créneau revient au suivant
+                line.window.release();
+                entry.sendingAborted(now + 1000);
+            }
             case CONNECTION_CANCELLED -> refused(line, entry, player, messages.get("reasons.cancelled"), now);
             case SERVER_DISCONNECTED -> refused(line, entry, player, reason(result), now);
         }
@@ -364,14 +380,6 @@ final class QueueService {
 
     /** Le serveur a refusé un joueur de la file. Il laisse passer les suivants et réessaie plus tard. */
     private void refused(Line line, WaitingLine.Entry entry, Player player, String reason, long now) {
-        if (matches(reason, settings.requeueReasons())) {
-            // le serveur s'arrête pour redémarrer : le joueur garde sa place, la file attend la réouverture
-            entry.sendingAborted(0);
-            if (line.health.unreachable(now)) {
-                logger.info("{} redémarre : les joueurs attendent sa réouverture ({} en file).", line.server, line.waiting.size());
-            }
-            return;
-        }
         if (matches(reason, settings.removeReasons())) {
             entry.refused(reason, 0);
             remove(line, player);
@@ -379,6 +387,7 @@ final class QueueService {
             logger.info("{} refusé par {} et sorti de la file : {}", player.getUsername(), line.server, reason);
             return;
         }
+        line.refusals.prune(now, settings.serverWideWindowMillis());
         boolean serverWide = line.refusals.serverWide(settings.serverWidePlayers());
         boolean becomesServerWide = line.refusals.refused(entry.id(), settings.serverWidePlayers(), now,
             settings.serverWideRetryMillis());
@@ -432,12 +441,20 @@ final class QueueService {
     void decideThenResume(ServerPreConnectEvent event, Runnable resume) {
         try {
             thread.execute(() -> {
+                Runnable after = null;
                 try {
-                    decide(event);
+                    after = decide(event);
                 } catch (Throwable t) {
                     logger.error("Erreur dans SHQueue", t);
                 } finally {
                     resume.run();
+                }
+                if (after != null) {
+                    try {
+                        after.run();
+                    } catch (Throwable t) {
+                        logger.error("Erreur dans SHQueue", t);
+                    }
                 }
             });
         } catch (java.util.concurrent.RejectedExecutionException e) {
@@ -449,32 +466,37 @@ final class QueueService {
      * Connexion vers un serveur à file (menu, PNJ, /server, /rejoindre d'un serveur de jeu, autre plugin) : elle passe
      * si personne n'attend et que le serveur peut recevoir, sinon le joueur entre en file à la place.
      */
-    private void decide(ServerPreConnectEvent event) {
+    private Runnable decide(ServerPreConnectEvent event) {
         Player player = event.getPlayer();
         RegisteredServer target = event.getResult().getServer().orElse(null);
         if (!event.getResult().isAllowed() || target == null || !player.isActive()) {
-            return;
+            return null;
         }
         Line line = lines.get(target.getServerInfo().getName().toLowerCase(Locale.ROOT));
         if (line == null || isOwnConnection(player.getUniqueId(), line.server)) {
-            return;
+            return null;
         }
         // première connexion au réseau : jamais retenue (le joueur n'aurait nulle part où attendre)
-        if (player.getCurrentServer().isEmpty() || bypass(player)) {
-            return;
+        if (player.getCurrentServer().isEmpty() || bypass(player) && line.health.answering()) {
+            return null;
         }
         long now = System.currentTimeMillis();
-        if (line.waiting.contains(player.getUniqueId())) {
-            event.setResult(ServerPreConnectEvent.ServerResult.denied());
+        UUID id = player.getUniqueId();
+        // la connexion d'origine s'arrête ici : SHQueue envoie le joueur lui-même (résultat suivi) ou le met en file
+        event.setResult(ServerPreConnectEvent.ServerResult.denied());
+        if (line.waiting.contains(id)) {
             noticeQueued(player, line, now);
-            return;
+            return null;
         }
         if (canEnterNow(line, now)) {
             line.window.tryTake(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend());
-            return;
+            line.directSends.put(id, now);
+            ownConnections.put(id, line.server);
+            // après la reprise de l'événement d'origine, qui se termine en « connexion annulée » sans message
+            return () -> sendDirect(line, target, player, System.currentTimeMillis());
         }
-        event.setResult(ServerPreConnectEvent.ServerResult.denied());
         enqueue(line, player, now, Source.CONNECTION);
+        return null;
     }
 
     /** /rejoindre, raccourci ou /shqueue send : le joueur veut aller sur ce serveur. */
@@ -577,12 +599,20 @@ final class QueueService {
         }
         long now = System.currentTimeMillis();
         if (error != null || result == null) {
-            if (line.health.unreachable(now)) {
-                logger.info("{} injoignable : les joueurs attendent sa réouverture.", line.server);
+            if (portClosed(error)) {
+                if (line.health.unreachable(now)) {
+                    logger.info("{} injoignable : les joueurs attendent sa réouverture.", line.server);
+                }
+                if (!line.waiting.contains(id)) {
+                    enqueue(line, player, now, Source.COMMAND);
+                }
+                return;
             }
-            if (!line.waiting.contains(id)) {
-                enqueue(line, player, now, Source.COMMAND);
-            }
+            String reason = messages.get("reasons.no-answer");
+            line.refusals.prune(now, settings.serverWideWindowMillis());
+            line.refusals.refused(id, settings.serverWidePlayers(), now, settings.serverWideRetryMillis());
+            message(player, "refused-direct", line, "{reason}", reason);
+            logger.info("{} refusé par {} : {}", player.getUsername(), line.server, reason);
             return;
         }
         switch (result.getStatus()) {
@@ -594,13 +624,17 @@ final class QueueService {
             case SERVER_DISCONNECTED -> {
                 String reason = reason(result);
                 if (matches(reason, settings.requeueReasons())) {
-                    line.health.unreachable(now);
+                    // le serveur s'arrête pour redémarrer : le joueur l'attendra en file
+                    if (line.health.restartAnnounced(now, settings.restartKickWaitMillis())) {
+                        logger.info("{} redémarre ({}) : personne n'y est envoyé avant sa réouverture.", line.server, reason);
+                    }
                     if (!line.waiting.contains(id)) {
                         enqueue(line, player, now, Source.COMMAND);
                     }
                     return;
                 }
                 if (!matches(reason, settings.removeReasons())) {
+                    line.refusals.prune(now, settings.serverWideWindowMillis());
                     line.refusals.refused(id, settings.serverWidePlayers(), now, settings.serverWideRetryMillis());
                 }
                 message(player, "refused-direct", line, "{reason}", reason);
@@ -695,12 +729,21 @@ final class QueueService {
     /** Expulsé d'un serveur à file avec une raison de redémarrage : il y retournera, en file, dès son arrivée ailleurs. */
     void kicked(Player player, String server, Component reason) {
         run(() -> {
-            if (!settings.requeueOnKick() || !lines.containsKey(server.toLowerCase(Locale.ROOT))) {
+            Line line = lines.get(server.toLowerCase(Locale.ROOT));
+            if (line == null) {
                 return;
             }
             String text = Text.plain(reason, 400).toLowerCase(Locale.ROOT);
-            if (matches(text, settings.requeueReasons())) {
-                requeue.put(player.getUniqueId(), new Requeue(server.toLowerCase(Locale.ROOT), System.currentTimeMillis()));
+            if (!matches(text, settings.requeueReasons())) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if (line.health.restartAnnounced(now, settings.restartKickWaitMillis())) {
+                logger.info("{} expulse ses joueurs pour redémarrer : personne n'y est envoyé avant sa réouverture.", line.server);
+                line.dirty = true;
+            }
+            if (settings.requeueOnKick()) {
+                requeue.put(player.getUniqueId(), new Requeue(line.server, now));
             }
         });
     }
@@ -713,6 +756,11 @@ final class QueueService {
             }
             long now = System.currentTimeMillis();
             UUID id = player.getUniqueId();
+            Line arrivedOn = lines.get(server.toLowerCase(Locale.ROOT));
+            if (arrivedOn != null && !bypass(player)) {
+                // un joueur est entré, quel que soit le chemin : le serveur ne refuse pas tout le monde
+                arrivedOn.refusals.success();
+            }
             Line line = queuedIn.get(id);
             if (line != null) {
                 if (line.server.equalsIgnoreCase(server)) {
@@ -751,7 +799,6 @@ final class QueueService {
             requeue.remove(id);
             lastCommand.remove(id);
             lastNotice.remove(id);
-            lastSendingNotice.remove(id);
             reportedPriority.remove(id);
             reportedBypass.remove(id);
         });
@@ -786,7 +833,7 @@ final class QueueService {
                 text = bar("sending", line, position, size, now);
                 color = sending;
                 progress = 1f;
-            } else if (entry.retryAt() > now) {
+            } else if (entry.failures() > 0 && entry.retryAt() > now) {
                 text = bar("retry", line, position, size, now, "{seconds}",
                     String.valueOf(Math.max(1, (entry.retryAt() - now + 999) / 1000)));
                 color = closed;
@@ -916,6 +963,16 @@ final class QueueService {
 
     private static boolean isOn(Player player, String server) {
         return player.getCurrentServer().map(c -> c.getServerInfo().getName().equalsIgnoreCase(server)).orElse(false);
+    }
+
+    /** Le serveur a refusé la connexion TCP elle-même : il est fermé (rien à voir avec le joueur). */
+    private static boolean portClosed(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof java.net.ConnectException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean matches(String text, List<String> parts) {

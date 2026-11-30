@@ -19,6 +19,13 @@ public final class SendWindow {
         return true;
     }
 
+    /** Rend la place prise par un envoi qui n'a pas eu lieu (le joueur était déjà en train de changer de serveur). */
+    public void release() {
+        if (used > 0) {
+            used--;
+        }
+    }
+
     /** Une place existe-t-elle sans la prendre. */
     public boolean available(long now, long intervalMillis, int perWindow) {
         return now - windowStart >= intervalMillis || used < Math.max(1, perWindow);

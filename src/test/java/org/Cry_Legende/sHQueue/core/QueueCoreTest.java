@@ -94,6 +94,53 @@ class QueueCoreTest {
         assertFalse(window.tryTake(4999, 5000, 2));
         assertTrue(window.available(5000, 5000, 2));
         assertTrue(window.tryTake(5000, 5000, 2));
+        // envoi qui n'a pas eu lieu : la place revient au suivant dans le même créneau
+        assertTrue(window.tryTake(5100, 5000, 2));
+        assertFalse(window.available(5200, 5000, 2));
+        window.release();
+        assertTrue(window.tryTake(5200, 5000, 2));
+    }
+
+    @Test
+    void oldRefusalsLeaveTheStreak() {
+        RefusalStreak streak = new RefusalStreak();
+        streak.refused(A, 3, 0, 30_000);
+        streak.refused(B, 3, 150_000, 30_000);
+        // trois refus isolés étalés sur plus de 5 minutes ne font pas une série
+        streak.prune(400_000, 300_000);
+        assertFalse(streak.refused(C, 3, 400_000, 30_000));
+        assertEquals(2, streak.players().size());
+        assertFalse(streak.paused(400_001));
+    }
+
+    @Test
+    void restartKickKeepsTheServerClosedUntilItStops() {
+        ServerHealth health = new ServerHealth();
+        health.answered(0, 320);
+        assertTrue(health.restartAnnounced(1000, 60_000));
+        // l'annonce se répète pour chaque joueur expulsé : une seule ligne de journal
+        assertFalse(health.restartAnnounced(1100, 60_000));
+        assertTrue(health.awaitingRestart(5000, 60_000));
+        // le serveur cesse de répondre puis rouvre : l'annonce est finie
+        health.missed(6000, 1);
+        health.answered(90_000, 320);
+        assertFalse(health.awaitingRestart(90_001, 60_000));
+        // annonce jamais suivie d'un arrêt : oubliée au bout du délai
+        assertTrue(health.restartAnnounced(100_000, 60_000));
+        assertFalse(health.awaitingRestart(160_000, 60_000));
+    }
+
+    @Test
+    void sendingNoticeOncePerRealAttempt() {
+        WaitingLine line = new WaitingLine();
+        line.add(A, "A", 0, 0);
+        WaitingLine.Entry entry = line.get(A);
+        assertTrue(entry.takeSendingNotice());
+        // envoi repoussé sans refus : pas de nouveau « c'est votre tour »
+        entry.sendingAborted(1000);
+        assertFalse(entry.takeSendingNotice());
+        entry.refused("x", 2000);
+        assertTrue(entry.takeSendingNotice());
     }
 
     @Test
@@ -157,6 +204,8 @@ class QueueCoreTest {
         assertEquals(3, settings.maxRefusals());
         assertTrue(settings.removeReasons().contains("banni"));
         assertTrue(settings.requeueReasons().contains("redémarre"));
+        assertEquals(60_000, settings.restartKickWaitMillis());
+        assertEquals(300_000, settings.serverWideWindowMillis());
     }
 
     @Test

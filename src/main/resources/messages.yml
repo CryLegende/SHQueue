@@ -25,6 +25,7 @@ player-only: "&7&l« &c&lSH &8&l» &7Commande réservée aux joueurs."
 reasons:
   cancelled: "connexion annulée par le proxy"
   unknown: "raison inconnue"
+  no-answer: "le serveur n'a pas répondu"
 
 # Bouton à la fin de « joined » et « already-queued »
 leave-button:

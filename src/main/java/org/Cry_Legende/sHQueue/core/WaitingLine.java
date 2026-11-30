@@ -28,6 +28,7 @@ public final class WaitingLine {
         private String lastReason = "";
         private boolean sending;
         private long sendingSince;
+        private boolean sendingNoticeDue = true;
 
         Entry(UUID id, String name, int priority, long joinedAt) {
             this.id = id;
@@ -102,6 +103,17 @@ public final class WaitingLine {
             failures++;
             lastReason = reason == null ? "" : reason;
             this.retryAt = retryAt;
+            sendingNoticeDue = true;
+        }
+
+        /**
+         * Vrai une fois depuis l'entrée en file ou depuis le dernier refus : « c'est votre tour » n'est pas répété quand
+         * un envoi est repoussé sans refus (joueur déjà en train de changer de serveur).
+         */
+        public boolean takeSendingNotice() {
+            boolean due = sendingNoticeDue;
+            sendingNoticeDue = false;
+            return due;
         }
 
         /** Le refus ne venait pas de lui (le serveur refusait tout le monde) : il ne compte pas. */

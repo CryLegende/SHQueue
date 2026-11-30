@@ -3,6 +3,9 @@ package org.Cry_Legende.sHQueue.core;
 /**
  * Ce que l'on sait d'un serveur d'après ses réponses à la demande d'état (celle de la liste des serveurs d'un client).
  * Une seule réponse manquée ne le ferme pas (un pic de charge) : il faut {@code downAfter} échecs d'affilée.
+ * <p>
+ * Un serveur qui expulse ses joueurs pour redémarrer répond parfois encore pendant son arrêt : il est tenu pour fermé
+ * jusqu'à ce qu'il ait vraiment cessé de répondre, au plus {@code maxWait}.
  */
 public final class ServerHealth {
 
@@ -14,6 +17,7 @@ public final class ServerHealth {
     private int announcedMax = -1;
     private boolean pingInFlight;
     private long nextPingAt;
+    private long restartAnnouncedAt;
 
     /**
      * Le serveur a répondu.
@@ -49,23 +53,48 @@ public final class ServerHealth {
             return true;
         }
         if (answering && failedPings >= Math.max(1, downAfter)) {
-            answering = false;
-            downSince = now;
+            close(now);
             return true;
         }
         return false;
     }
 
-    /** Le proxy n'a pas pu s'y connecter : fermé tout de suite, sans attendre les demandes d'état. */
+    /** Le port du serveur refuse les connexions : fermé tout de suite, sans attendre les demandes d'état. */
     public boolean unreachable(long now) {
         failedPings = Math.max(failedPings, 1);
         if (known && !answering) {
             return false;
         }
         known = true;
+        close(now);
+        return true;
+    }
+
+    /**
+     * Le serveur expulse ses joueurs pour redémarrer.
+     *
+     * @return true si l'annonce est nouvelle (pour ne l'écrire qu'une fois dans le journal)
+     */
+    public boolean restartAnnounced(long now, long maxWaitMillis) {
+        if (!answering) {
+            return false;
+        }
+        boolean fresh = !awaitingRestart(now, maxWaitMillis);
+        if (fresh) {
+            restartAnnouncedAt = now;
+        }
+        return fresh;
+    }
+
+    /** Redémarrage annoncé, serveur pas encore fermé (dans la limite de {@code maxWaitMillis}). */
+    public boolean awaitingRestart(long now, long maxWaitMillis) {
+        return answering && restartAnnouncedAt > 0 && now - restartAnnouncedAt < maxWaitMillis;
+    }
+
+    private void close(long now) {
         answering = false;
         downSince = now;
-        return true;
+        restartAnnouncedAt = 0;
     }
 
     public boolean known() {

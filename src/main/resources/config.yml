@@ -75,6 +75,9 @@ server-status:
   ready-after-seconds: 8
   # Serveur fermé depuis moins longtemps (secondes) : affiché « redémarre » ; au-delà : « hors ligne »
   restarting-max-seconds: 180
+  # Un serveur à file qui expulse ses joueurs pour un redémarrage (raisons de « requeue-on-kick ») est tenu pour fermé
+  # jusqu'à ce qu'il ait cessé de répondre, au plus ce nombre de secondes : personne n'y est envoyé pendant son arrêt
+  restart-kick-wait-seconds: 60
 
 refusals:
   # Secondes avant un nouvel essai pour un joueur refusé (les suivants passent pendant ce temps)
@@ -90,6 +93,8 @@ refusals:
   # ne comptent pas pour les joueurs, la file s'arrête et réessaie avec un joueur toutes les ... secondes
   server-wide-players: 3
   server-wide-retry-seconds: 30
+  # Un refus plus ancien que ce nombre de secondes ne compte plus dans la série
+  server-wide-window-seconds: 300
 
 requeue-on-kick:
   enabled: true
