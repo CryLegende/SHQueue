@@ -10,6 +10,7 @@ import com.velocitypowered.api.event.PostOrder;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
+import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.player.KickedFromServerEvent;
 import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
@@ -50,7 +51,7 @@ import java.util.Map;
 )
 public final class SHQueueVelocity {
 
-    static final String VERSION = "1.1";
+    static final String VERSION = "1.2";
 
     private static final String ADMIN_PERMISSION = "shqueue.admin";
     private static final List<String> ADMIN_SUBCOMMANDS = List.of("reload", "list", "send");
@@ -157,7 +158,15 @@ public final class SHQueueVelocity {
         }
     }
 
-    /** Droits du joueur lus par un serveur de jeu (priorité, bypass). Jamais transmis à un client. */
+    /** Connexion au proxy : le niveau du joueur (sa priorité) est lu dans la base, hors des fils du proxy. */
+    @Subscribe
+    public void onPostLogin(PostLoginEvent event) {
+        if (service != null) {
+            service.loggedIn(event.getPlayer());
+        }
+    }
+
+    /** Droits du joueur lus par un serveur de jeu (bypass). Jamais transmis à un client. */
     @Subscribe
     public void onPluginMessage(PluginMessageEvent event) {
         if (!CHANNEL.equals(event.getIdentifier())) {
@@ -169,7 +178,9 @@ public final class SHQueueVelocity {
         }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(event.getData()))) {
             if (QueueProtocol.TYPE_PRIORITY.equals(in.readUTF())) {
-                service.reported(backend.getPlayer(), in.readInt(), in.readBoolean());
+                // l'entier est l'ancienne priorité des permissions (0 depuis la 1.2) : ignoré, le niveau vient de la base
+                in.readInt();
+                service.reported(backend.getPlayer(), in.readBoolean());
             }
         } catch (IOException e) {
             logger.warn("Trame SHQueue illisible depuis {}", backend.getServerInfo().getName());

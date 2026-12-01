@@ -86,9 +86,14 @@ final class QueueService {
     private record Requeue(String server, long at) {
     }
 
+    /** Niveau lu dans la base, avec l'heure de la lecture. */
+    private record Level(int value, long at) {
+    }
+
     private final ProxyServer proxy;
     private final Logger logger;
     private final ScheduledExecutorService thread;
+    private final PriorityDatabase database;
     private final Display display = new Display();
 
     private Settings settings;
@@ -98,8 +103,11 @@ final class QueueService {
     private final Map<UUID, Requeue> requeue = new HashMap<>();
     private final Map<UUID, Long> lastCommand = new HashMap<>();
     private final Map<UUID, Long> lastNotice = new HashMap<>();
-    /** Droits transmis par les serveurs de jeu (session en cours). */
-    private final Map<UUID, Integer> reportedPriority = new HashMap<>();
+    /** Niveau du réseau de chaque joueur en ligne, lu dans la base (celle des priorités) ; retiré à la déconnexion. */
+    private final Map<UUID, Level> levels = new HashMap<>();
+    /** Joueurs dont le niveau est en cours de lecture : une seule lecture à la fois par joueur. */
+    private final Set<UUID> levelsPending = new java.util.HashSet<>();
+    /** Bypass transmis par les serveurs de jeu (session en cours). */
     private final Set<UUID> reportedBypass = new java.util.HashSet<>();
     private long nextDisplayAt;
 
@@ -116,6 +124,7 @@ final class QueueService {
             t.setDaemon(true);
             return t;
         });
+        this.database = new PriorityDatabase(logger, settings);
         apply(settings, messages);
     }
 
@@ -125,6 +134,7 @@ final class QueueService {
 
     void shutdown() {
         thread.shutdownNow();
+        database.close();
     }
 
     /** Dépose une tâche sur le fil de SHQueue ; une erreur est écrite dans le journal sans arrêter le fil. */
@@ -160,6 +170,7 @@ final class QueueService {
     private void apply(Settings newSettings, Messages newMessages) {
         this.settings = newSettings;
         this.messages = newMessages;
+        database.configure(newSettings);
         BossBar.Overlay overlay = enumValue(BossBar.Overlay.class, newSettings.bossbarOverlay(), BossBar.Overlay.PROGRESS);
         display.configure(newSettings.bossbarEnabled(), overlay);
         if (!newSettings.bossbarEnabled()) {
@@ -573,6 +584,8 @@ final class QueueService {
         queuedIn.put(id, line);
         line.dirty = true;
         lastNotice.put(id, now);
+        // la file n'attend pas la base : il entre avec le niveau connu, et change de place si la lecture en apporte un autre
+        refreshLevel(player, now, false);
         if (source == Source.REQUEUE) {
             message(player, "requeued", line);
         } else {
@@ -644,20 +657,15 @@ final class QueueService {
     }
 
     /**
-     * Priorité d'un joueur : la plus haute entre ses permissions sur le proxy et celles que les serveurs de jeu ont
-     * transmises (leur LuckPerms est partagé, celui du proxy est séparé). Bypass : devant tout le monde.
+     * Priorité d'un joueur : son niveau du réseau, tel que la base le donnait à la dernière lecture (0 sans lecture).
+     * Bypass : devant tout le monde.
      */
     private int priority(Player player) {
         if (bypass(player)) {
             return Integer.MAX_VALUE;
         }
-        int best = reportedPriority.getOrDefault(player.getUniqueId(), 0);
-        for (int level = settings.priorityMaxLevel(); level > best; level--) {
-            if (player.hasPermission(QueueProtocol.PRIORITY_PERMISSION + level)) {
-                return level;
-            }
-        }
-        return best;
+        Level level = levels.get(player.getUniqueId());
+        return level == null ? 0 : level.value();
     }
 
     private boolean bypass(Player player) {
@@ -665,24 +673,68 @@ final class QueueService {
     }
 
     /**
-     * Droits du joueur lus par un serveur de jeu à son arrivée. On garde le plus haut de la session : un serveur sans
-     * LuckPerms (login) ne fait pas perdre la priorité connue. Un joueur déjà en file change de place s'il le faut.
+     * Bypass lu par un serveur de jeu à l'arrivée du joueur (l'entier de la trame, ancienne priorité, est ignoré).
+     * Un joueur déjà en file change de place s'il le faut.
      */
-    void reported(Player player, int priority, boolean bypass) {
+    void reported(Player player, boolean bypass) {
         run(() -> {
             UUID id = player.getUniqueId();
             if (!player.isActive()) {
                 return;
             }
-            reportedPriority.merge(id, Math.max(0, priority), Math::max);
             if (bypass) {
                 reportedBypass.add(id);
             }
-            Line line = queuedIn.get(id);
-            if (line != null && line.waiting.reprioritize(id, priority(player))) {
-                line.dirty = true;
+            reprioritize(player);
+        });
+    }
+
+    /** Le joueur vient de se connecter au proxy : son niveau est lu tout de suite, avant qu'il demande une file. */
+    void loggedIn(Player player) {
+        run(() -> {
+            if (player.isActive()) {
+                refreshLevel(player, System.currentTimeMillis(), true);
             }
         });
+    }
+
+    /**
+     * Lance la lecture du niveau si la dernière date de plus de « refresh-seconds » (ou s'il n'y en a pas), sans
+     * attendre le résultat. Sur le fil de SHQueue ; la lecture elle-même se fait sur le fil de la base.
+     */
+    private void refreshLevel(Player player, long now, boolean force) {
+        UUID id = player.getUniqueId();
+        if (!database.enabled() || levelsPending.contains(id)) {
+            return;
+        }
+        Level known = levels.get(id);
+        if (!force && known != null && now - known.at() <= settings.priorityRefreshMillis()) {
+            return;
+        }
+        levelsPending.add(id);
+        database.fetch(player.getUsername()).whenComplete((value, error) -> run(() -> onLevel(player, value)));
+    }
+
+    /** Résultat d'une lecture (null : la base n'a pas répondu, le niveau connu reste). */
+    private void onLevel(Player player, Integer value) {
+        UUID id = player.getUniqueId();
+        levelsPending.remove(id);
+        if (!player.isActive()) {
+            // parti pendant la lecture : rien à garder
+            return;
+        }
+        if (value != null) {
+            levels.put(id, new Level(value, System.currentTimeMillis()));
+            reprioritize(player);
+        }
+    }
+
+    /** Un joueur en file reprend la place que sa priorité d'à présent lui donne. */
+    private void reprioritize(Player player) {
+        Line line = queuedIn.get(player.getUniqueId());
+        if (line != null && line.waiting.reprioritize(player.getUniqueId(), priority(player))) {
+            line.dirty = true;
+        }
     }
 
     // ------------------------------------------------------------------ sorties de la file
@@ -799,7 +851,8 @@ final class QueueService {
             requeue.remove(id);
             lastCommand.remove(id);
             lastNotice.remove(id);
-            reportedPriority.remove(id);
+            levels.remove(id);
+            levelsPending.remove(id);
             reportedBypass.remove(id);
         });
     }

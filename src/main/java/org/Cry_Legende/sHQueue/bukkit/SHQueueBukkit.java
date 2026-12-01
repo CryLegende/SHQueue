@@ -9,7 +9,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.permissions.Permission;
-import org.bukkit.permissions.PermissionAttachmentInfo;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -23,14 +22,14 @@ import java.io.IOException;
  * <li>/rejoindre pour les menus, PNJ, objets et plugins qui lancent une commande au nom du joueur (une commande tapée
  * par le joueur est prise par le proxy avant d'arriver ici) : elle demande le serveur au proxy comme le ferait un menu,
  * et SHQueue côté proxy fait passer la demande par la file ;</li>
- * <li>à l'arrivée d'un joueur, ses droits de file (shqueue.priority.&lt;n&gt;, shqueue.bypass) sont transmis au proxy :
- * ils viennent du LuckPerms partagé par les serveurs.</li>
+ * <li>à l'arrivée d'un joueur, son bypass (shqueue.bypass) est transmis au proxy : il vient du LuckPerms partagé par
+ * les serveurs. La priorité n'est plus une permission : le proxy lit le niveau du joueur dans la base.</li>
  * </ul>
  */
 public final class SHQueueBukkit extends JavaPlugin implements Listener {
 
     private static final String BUNGEE_CHANNEL = "BungeeCord";
-    /** Ticks entre l'arrivée du joueur et l'envoi de ses droits : le proxy a fini de le connecter. */
+    /** Ticks entre l'arrivée du joueur et l'envoi de son bypass : le proxy a fini de le connecter. */
     private static final long REPORT_DELAY_TICKS = 20L;
 
     @Override
@@ -82,29 +81,19 @@ public final class SHQueueBukkit extends JavaPlugin implements Listener {
         getServer().getScheduler().runTaskLater(this, () -> report(player), REPORT_DELAY_TICKS);
     }
 
-    /** Plus haute priorité shqueue.priority.&lt;n&gt; accordée au joueur, et son bypass, vers le proxy. */
+    /** Le bypass du joueur vers le proxy. */
     private void report(Player player) {
         if (!player.isOnline()) {
             return;
         }
-        int best = 0;
-        for (PermissionAttachmentInfo info : player.getEffectivePermissions()) {
-            String node = info.getPermission();
-            if (info.getValue() && node.startsWith(QueueProtocol.PRIORITY_PERMISSION)) {
-                try {
-                    best = Math.max(best, Integer.parseInt(node.substring(QueueProtocol.PRIORITY_PERMISSION.length())));
-                } catch (NumberFormatException ignored) {
-                    // shqueue.priority.* ou autre nœud non numérique : ignoré
-                }
-            }
-        }
         try (ByteArrayOutputStream bytes = new ByteArrayOutputStream(); DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeUTF(QueueProtocol.TYPE_PRIORITY);
-            out.writeInt(best);
+            // ancienne priorité des permissions : toujours 0, le proxy l'ignore (versions mélangées pendant un déploiement)
+            out.writeInt(0);
             out.writeBoolean(player.hasPermission(QueueProtocol.BYPASS_PERMISSION));
             player.sendPluginMessage(this, QueueProtocol.CHANNEL, bytes.toByteArray());
         } catch (IOException e) {
-            getLogger().warning("Droits de file de " + player.getName() + " non transmis : " + e.getMessage());
+            getLogger().warning("Bypass de file de " + player.getName() + " non transmis : " + e.getMessage());
         }
     }
 }

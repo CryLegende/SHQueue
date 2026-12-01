@@ -23,7 +23,7 @@ Le même jar se pose sur le proxy Velocity, qui tient les files, et sur les serv
 - **Serveur fermé, qui démarre ou plein.** La file attend, puis repart un peu après la réouverture. Un joueur expulsé pour un redémarrage est remis en file dès son arrivée sur le serveur de repli.
 - **Un joueur refusé ne bloque personne.** Les suivants passent pendant qu'il attend son nouvel essai ; après plusieurs refus d'affilée il sort de la file avec la raison donnée par le serveur. Si plusieurs joueurs différents sont refusés d'affilée (liste blanche, démarrage), la file s'arrête et réessaie avec un seul joueur de temps en temps, sans sortir personne.
 - **Ce que voit le joueur.** Une barre de boss avec sa place, l'état du serveur et le temps estimé ; un message à l'entrée en file avec un bouton pour la quitter.
-- **Priorités.** `shqueue.priority.<n>` dans le LuckPerms des serveurs de jeu : le serveur la transmet au proxy à l'arrivée du joueur.
+- **Priorités.** La priorité d'un joueur est son niveau du réseau, lu par le proxy dans MariaDB (requête réglable dans `config.yml`), sans aucune permission : un joueur qui entre en file depuis le serveur de connexion a lui aussi sa vraie priorité. Elle est lue à sa connexion puis, à son entrée en file, si la dernière lecture est plus vieille que `refresh-seconds`. Base arrêtée ou requête en erreur : le niveau déjà connu du joueur, sinon 0, la file n'attend jamais la base.
 
 Rien n'attend sur un fil du proxy : interrogations des serveurs, envois et décisions passent par un fil à part.
 
@@ -31,7 +31,8 @@ Utilisé sur : **Opale · Lobby · Login · Proxy**.
 
 ## Dépendances
 
-- Aucune. LuckPerms (serveurs de jeu et proxy) pour les priorités et le bypass.
+- MariaDB (compte en lecture seule) pour les priorités : le pilote est inclus dans le jar et n'est chargé que sur le proxy.
+- LuckPerms (serveurs de jeu ou proxy) pour le bypass.
 
 ## Commandes
 
@@ -50,7 +51,6 @@ Utilisé sur : **Opale · Lobby · Login · Proxy**.
 
 | Permission | Description | Par défaut |
 |---|---|---|
-| `shqueue.priority.<n>` | Priorité `n` dans les files, la plus haute compte (LuckPerms des serveurs de jeu, transmise au proxy, ou LuckPerms du proxy) | — |
 | `shqueue.bypass` | Entrer sans passer par la file, même quand le serveur est plein | `op` |
 | `shqueue.admin` | Tout `/shqueue` (parent de `shqueue.admin.reload`, `.list`, `.send`, sur le proxy) | — |
 
@@ -60,9 +60,11 @@ Fichiers par défaut, avec des valeurs d'exemple. Cliquez sur un fichier pour l'
 
 <pre>
 plugins/shqueue/   (proxy ; rien à régler sur les serveurs de jeu)
-├── <a href="src/main/resources/config.yml">config.yml</a>     files, cadence, états des serveurs, refus, retour en file, barre de boss
+├── <a href="src/main/resources/config.yml">config.yml</a>     files, cadence, états des serveurs, refus, retour en file, base des priorités, barre de boss
 └── <a href="src/main/resources/messages.yml">messages.yml</a>   messages, barre de boss, /shqueue
 </pre>
+
+Priorités : section `priority` de `config.yml` (adresse JDBC, compte, requête, `refresh-seconds`). Un compte en lecture seule suffit, par exemple `GRANT SELECT ON Global.shnetworklevel TO 'shqueue'@'127.0.0.1'`.
 
 ## Compilation
 

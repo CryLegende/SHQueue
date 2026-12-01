@@ -209,6 +209,61 @@ class QueueCoreTest {
     }
 
     @Test
+    void priorityComesFromTheDatabaseSettings() {
+        Map<?, ?> bundled = QueueFiles.bundled("config.yml");
+        // fichier d'un proxy d'avant la 1.2 : seul priority.max-level, que plus rien ne lit ; la section base vient du jar
+        Settings old = Settings.of(Map.of("priority", Map.of("max-level", 100)), bundled);
+        assertTrue(old.priorityUrl().startsWith("jdbc:mariadb://"));
+        assertEquals("", old.priorityUser());
+        assertEquals("SELECT level FROM shnetworklevel WHERE name = ?", old.priorityQuery());
+        assertEquals(300_000, old.priorityRefreshMillis());
+        assertTrue(old.priorityEnabled());
+        // réglages du serveur : ils l'emportent, le reste vient du jar
+        Settings own = Settings.of(Map.of("priority", Map.of(
+            "database", Map.of("url", "jdbc:mariadb://10.0.0.5:3306/Global", "user", "queue", "password", "s3cret"),
+            "refresh-seconds", 30)), bundled);
+        assertEquals("jdbc:mariadb://10.0.0.5:3306/Global", own.priorityUrl());
+        assertEquals("queue", own.priorityUser());
+        assertEquals("s3cret", own.priorityPassword());
+        assertEquals("SELECT level FROM shnetworklevel WHERE name = ?", own.priorityQuery());
+        assertEquals(30_000, own.priorityRefreshMillis());
+        // adresse vide : pas de priorité
+        Settings off = Settings.of(Map.of("priority", Map.of("database", Map.of("url", ""))), bundled);
+        assertFalse(off.priorityEnabled());
+        // un délai absurde ne descend pas sous la seconde
+        Settings tiny = Settings.of(Map.of("priority", Map.of("refresh-seconds", 0)), bundled);
+        assertEquals(1000, tiny.priorityRefreshMillis());
+    }
+
+    @Test
+    void anOlderProxyFileGainsTheDatabaseSectionAndKeepsItsOwnValues() throws Exception {
+        String old = """
+            queues:
+              opale:
+                display-name: "&6Opale"
+            priority:
+              # Plus haute priorité cherchée dans le LuckPerms du proxy
+              max-level: 100
+            command-cooldown-seconds: 7
+            """;
+        String jar;
+        try (java.io.InputStream in = QueueCoreTest.class.getClassLoader().getResourceAsStream("config.yml")) {
+            jar = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        FusionYaml.Resultat fusion = FusionYaml.completer(old, jar, java.util.List.of("queues"));
+        assertNull(fusion.erreur);
+        assertTrue(fusion.ajouts.contains("priority.database"));
+        assertTrue(fusion.ajouts.contains("priority.refresh-seconds"));
+        // ce que le serveur avait reste en place (l'option retirée du jar n'est pas supprimée, plus rien ne la lit)
+        assertTrue(fusion.texte.contains("max-level: 100"));
+        assertTrue(fusion.texte.contains("command-cooldown-seconds: 7"));
+        Settings settings = Settings.of(new org.yaml.snakeyaml.Yaml().load(fusion.texte), QueueFiles.bundled("config.yml"));
+        assertEquals("SELECT level FROM shnetworklevel WHERE name = ?", settings.priorityQuery());
+        assertEquals(300_000, settings.priorityRefreshMillis());
+        assertEquals(7000, settings.commandCooldownMillis());
+    }
+
+    @Test
     void messagesFallBackOnTheBundledFile() {
         Messages messages = new Messages(Map.of("left", ""), QueueFiles.bundled("messages.yml"));
         assertEquals("", messages.get("left"));

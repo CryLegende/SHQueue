@@ -8,7 +8,8 @@
 #     raccourci, menu, PNJ, /server, autre plugin) : le joueur entre tout de suite si personne n'attend et que le
 #     serveur peut le recevoir, sinon il entre en file et attend son tour là où il est.
 #   - La file avance de « players-per-send » joueurs toutes les « send-interval-seconds » secondes, la priorité la plus
-#     haute devant, l'ordre d'arrivée entre priorités égales.
+#     haute devant, l'ordre d'arrivée entre priorités égales. La priorité d'un joueur est son niveau du réseau, lu par le
+#     proxy dans la base (section « priority »), sans aucune permission.
 #   - Serveur fermé, en cours de démarrage ou plein : la file attend. Après sa réouverture, elle repart au bout de
 #     « ready-after-seconds ».
 #   - Un joueur refusé par le serveur ne bloque personne : les suivants passent, il réessaie plus tard et sort de la
@@ -37,10 +38,6 @@
 #                                                                                       shqueue.admin.send
 #
 # Permissions :
-#   shqueue.priority.<n>        Priorité n dans les files ; la plus haute compte. À donner dans le LuckPerms des serveurs
-#                               de jeu (lp user/group ... permission set shqueue.priority.<n>) : à l'arrivée du joueur,
-#                               le serveur la transmet au proxy. Celle du LuckPerms du proxy compte aussi (1 à
-#                               « priority.max-level »).
 #   shqueue.bypass              Entre sans passer par la file, même quand le serveur est plein (serveurs de jeu ou proxy).
 #   shqueue.admin               Tout /shqueue, ou une sous-commande précise : shqueue.admin.<sous-commande> (proxy).
 #
@@ -105,9 +102,20 @@ requeue-on-kick:
     - closed
 
 priority:
-  # Plus haute priorité cherchée dans le LuckPerms du proxy : shqueue.priority.1 à shqueue.priority.<max-level>
-  # (celles des serveurs de jeu sont lues telles quelles)
-  max-level: 100
+  # La priorité d'un joueur dans les files est son niveau du réseau, lu par le proxy dans MariaDB (jamais sur un fil du
+  # proxy ni sur celui des files : une base lente ou arrêtée ne retient personne). Base injoignable ou requête en
+  # erreur : le niveau déjà connu du joueur, sinon 0, et un avertissement par minute au plus dans le journal du proxy.
+  # Un joueur que la requête ne trouve pas a la priorité 0. Un compte en lecture seule suffit (SELECT).
+  database:
+    # Adresse JDBC de la base ; vide : aucune priorité, tout le monde à 0
+    url: "jdbc:mariadb://127.0.0.1:3306/Global"
+    user: ""
+    password: ""
+    # Le ? est le pseudo du joueur ; la première colonne de la première ligne est sa priorité (un nombre entier)
+    query: "SELECT level FROM shnetworklevel WHERE name = ?"
+  # Un joueur est lu à sa connexion au proxy, puis à son entrée en file si sa dernière lecture date de plus de ce
+  # nombre de secondes. Dans une file, il change de place dès que la lecture apporte un autre niveau.
+  refresh-seconds: 300
 
 # Secondes minimum entre deux /rejoindre d'un même joueur
 command-cooldown-seconds: 3

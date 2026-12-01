@@ -29,7 +29,11 @@ public record Settings(
     long serverWideWindowMillis,
     boolean requeueOnKick,
     List<String> requeueReasons,
-    int priorityMaxLevel,
+    String priorityUrl,
+    String priorityUser,
+    String priorityPassword,
+    String priorityQuery,
+    long priorityRefreshMillis,
     long commandCooldownMillis,
     boolean bossbarEnabled,
     String bossbarColorWaiting,
@@ -83,13 +87,22 @@ public record Settings(
             seconds(r.number("refusals.server-wide-window-seconds"), 1000),
             r.bool("requeue-on-kick.enabled"),
             lower(r.list("requeue-on-kick.reasons")),
-            Math.max(0, (int) r.number("priority.max-level")),
+            r.text("priority.database.url").trim(),
+            r.text("priority.database.user").trim(),
+            r.text("priority.database.password"),
+            r.text("priority.database.query").trim(),
+            seconds(r.number("priority.refresh-seconds"), 1000),
             seconds(r.number("command-cooldown-seconds"), 0),
             r.bool("bossbar.enabled"),
             r.text("bossbar.color-waiting"),
             r.text("bossbar.color-closed"),
             r.text("bossbar.color-sending"),
             r.text("bossbar.overlay"));
+    }
+
+    /** Les priorités viennent d'une base : une adresse suffit (vide : aucune priorité, tout le monde à 0). */
+    public boolean priorityEnabled() {
+        return !priorityUrl.isEmpty() && !priorityQuery.isEmpty();
     }
 
     /** La file d'un serveur (nom de velocity.toml, sans tenir compte de la casse), ou null. */
