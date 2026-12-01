@@ -50,7 +50,7 @@ import java.util.Map;
 )
 public final class SHQueueVelocity {
 
-    static final String VERSION = "1.0";
+    static final String VERSION = "1.1";
 
     private static final String ADMIN_PERMISSION = "shqueue.admin";
     private static final List<String> ADMIN_SUBCOMMANDS = List.of("reload", "list", "send");
@@ -60,6 +60,7 @@ public final class SHQueueVelocity {
     private final ProxyServer proxy;
     private final Logger logger;
     private final Path dataFolder;
+    private final QueueFiles.Journal journal;
 
     private QueueService service;
     private volatile Settings settings;
@@ -71,19 +72,30 @@ public final class SHQueueVelocity {
         this.proxy = proxy;
         this.logger = logger;
         this.dataFolder = dataFolder;
+        this.journal = new QueueFiles.Journal() {
+            @Override
+            public void info(String message) {
+                logger.info(message);
+            }
+
+            @Override
+            public void warn(String message) {
+                logger.warn(message);
+            }
+        };
     }
 
     @Subscribe
     public void onProxyInitialize(ProxyInitializeEvent event) {
         // Un fichier illisible n'empêche pas le démarrage : les valeurs du jar servent jusqu'au prochain reload
         try {
-            settings = Settings.of(QueueFiles.read(dataFolder, "config.yml"), QueueFiles.bundled("config.yml"));
+            settings = Settings.of(QueueFiles.read(dataFolder, "config.yml", journal, "queues"), QueueFiles.bundled("config.yml"));
         } catch (QueueFiles.ReadError e) {
             logger.error("{} illisible, valeurs du jar utilisées : {}", e.file(), e.detail());
             settings = Settings.of(Map.of(), QueueFiles.bundled("config.yml"));
         }
         try {
-            messages = new Messages(QueueFiles.read(dataFolder, "messages.yml"), QueueFiles.bundled("messages.yml"));
+            messages = new Messages(QueueFiles.read(dataFolder, "messages.yml", journal), QueueFiles.bundled("messages.yml"));
         } catch (QueueFiles.ReadError e) {
             logger.error("{} illisible, textes du jar utilisés : {}", e.file(), e.detail());
             messages = new Messages(Map.of(), QueueFiles.bundled("messages.yml"));
@@ -313,8 +325,8 @@ public final class SHQueueVelocity {
             Settings loaded;
             Messages loadedMessages;
             try {
-                loaded = Settings.of(QueueFiles.read(dataFolder, "config.yml"), QueueFiles.bundled("config.yml"));
-                loadedMessages = new Messages(QueueFiles.read(dataFolder, "messages.yml"), QueueFiles.bundled("messages.yml"));
+                loaded = Settings.of(QueueFiles.read(dataFolder, "config.yml", journal, "queues"), QueueFiles.bundled("config.yml"));
+                loadedMessages = new Messages(QueueFiles.read(dataFolder, "messages.yml", journal), QueueFiles.bundled("messages.yml"));
             } catch (QueueFiles.ReadError e) {
                 logger.error("Reload annulé, {} illisible : {}", e.file(), e.detail());
                 send(source, "admin.reload-error", "{file}", e.file(), "{error}", e.detail());
