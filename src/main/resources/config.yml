@@ -61,6 +61,11 @@ default-queue: jeu
 shortcuts:
   - jeu
 
+# Serveurs où « /rejoindre <nom> » tapé avec un nom qui n'est pas un serveur du réseau est laissé au serveur de jeu
+# (ex. /rejoindre <pseudo> d'un plugin d'île, qui l'emporte alors sur l'alias /rejoindre de SHQueue côté jeu).
+# Ailleurs, un nom inconnu répond « unknown-server ».
+pass-non-server-names: []
+
 server-status:
   # Secondes entre deux interrogations d'un serveur à file (la demande d'état de la liste des serveurs)
   ping-interval-seconds: 1.0

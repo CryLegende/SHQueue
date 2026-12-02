@@ -38,7 +38,7 @@ Utilisé sur : **Opale · Lobby · Login · Proxy**.
 
 | Commande | Alias | Description | Permission |
 |---|---|---|---|
-| `/rejoindre [serveur]` | `/joinq`, `/queue`, `/joinqueue` | Entrer dans la file d'un serveur (serveur sans file : envoi direct). Sans nom : la file `default-queue`. Proxy, et serveurs de jeu pour les menus, PNJ et objets. | — |
+| `/rejoindre [serveur]` | `/joinq`, `/queue`, `/joinqueue` | Entrer dans la file d'un serveur (serveur sans file : envoi direct). Sans nom : la file `default-queue`. Proxy, et serveurs de jeu pour les menus, PNJ et objets (là, `/joinq` est le nom sûr : un autre plugin peut prendre `/rejoindre`). Sur les serveurs de `pass-non-server-names`, un nom qui n'est pas un serveur est laissé au serveur de jeu. | — |
 | `/quitterfile` | `/leavequeue`, `/leaveq` | Quitter la file d'attente (proxy). | — |
 | `/<raccourci>` | — | Comme `/rejoindre <serveur>`, un par entrée de `shortcuts` (proxy). | — |
 | `/shqueue reload` | — | Relit `config.yml` et `messages.yml` ; les joueurs en file gardent leur place. Un fichier illisible annule le rechargement. | `shqueue.admin.reload` |

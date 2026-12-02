@@ -19,7 +19,7 @@ import java.io.IOException;
 /**
  * Côté serveur de jeu, sans fichier de configuration (tout se règle sur le proxy) :
  * <ul>
- * <li>/rejoindre pour les menus, PNJ, objets et plugins qui lancent une commande au nom du joueur (une commande tapée
+ * <li>/joinq (alias /rejoindre, laissé à un autre plugin qui le déclare) pour les menus, PNJ, objets et plugins qui lancent une commande au nom du joueur (une commande tapée
  * par le joueur est prise par le proxy avant d'arriver ici) : elle demande le serveur au proxy comme le ferait un menu,
  * et SHQueue côté proxy fait passer la demande par la file ;</li>
  * <li>à l'arrivée d'un joueur, son bypass (shqueue.bypass) est transmis au proxy : il vient du LuckPerms partagé par
@@ -44,7 +44,7 @@ public final class SHQueueBukkit extends JavaPlugin implements Listener {
         getServer().getMessenger().registerOutgoingPluginChannel(this, BUNGEE_CHANNEL);
         getServer().getMessenger().registerOutgoingPluginChannel(this, QueueProtocol.CHANNEL);
         pm.registerEvents(this, this);
-        PluginCommand command = getCommand("rejoindre");
+        PluginCommand command = getCommand("joinq");
         if (command != null) {
             command.setExecutor(this);
         }
