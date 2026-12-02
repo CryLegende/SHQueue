@@ -16,9 +16,9 @@
 
 Files d'attente pour entrer sur les serveurs du réseau
 
-Le même jar se pose sur le proxy Velocity, qui tient les files, et sur les serveurs de jeu, qui fournissent `/rejoindre` aux menus, PNJ et objets.
+Le même jar se pose sur le proxy Velocity, qui tient les files, et sur les serveurs de jeu, qui fournissent `/joinq` (alias `/rejoindre`) aux menus, PNJ et objets. Le proxy ne déclare pas `/rejoindre` : ce nom reste aux serveurs de jeu.
 
-- **Une seule porte.** Toute connexion vers un serveur qui a une file y passe, d'où qu'elle vienne : `/rejoindre`, un raccourci comme `/opale`, un menu, un PNJ, `/server`, un autre plugin. Le joueur entre tout de suite si personne n'attend et que le serveur peut le recevoir ; sinon il entre en file et attend son tour là où il est.
+- **Une seule porte.** Toute connexion vers un serveur qui a une file y passe, d'où qu'elle vienne : `/joinq`, un raccourci comme `/opale`, un menu, un PNJ, `/server`, un autre plugin. Le joueur entre tout de suite si personne n'attend et que le serveur peut le recevoir ; sinon il entre en file et attend son tour là où il est.
 - **Cadence réglable.** La file avance de quelques joueurs à intervalle régulier, la priorité la plus haute devant, l'ordre d'arrivée entre priorités égales.
 - **Serveur fermé, qui démarre ou plein.** La file attend, puis repart un peu après la réouverture. Un joueur expulsé pour un redémarrage est remis en file dès son arrivée sur le serveur de repli.
 - **Un joueur refusé ne bloque personne.** Les suivants passent pendant qu'il attend son nouvel essai ; après plusieurs refus d'affilée il sort de la file avec la raison donnée par le serveur. Si plusieurs joueurs différents sont refusés d'affilée (liste blanche, démarrage), la file s'arrête et réessaie avec un seul joueur de temps en temps, sans sortir personne.
@@ -38,9 +38,9 @@ Utilisé sur : **Opale · Lobby · Login · Proxy**.
 
 | Commande | Alias | Description | Permission |
 |---|---|---|---|
-| `/rejoindre [serveur]` | `/joinq`, `/queue`, `/joinqueue` | Entrer dans la file d'un serveur (serveur sans file : envoi direct). Sans nom : la file `default-queue`. Proxy, et serveurs de jeu pour les menus, PNJ et objets (là, `/joinq` est le nom sûr : un autre plugin peut prendre `/rejoindre`). Sur les serveurs de `pass-non-server-names`, un nom qui n'est pas un serveur est laissé au serveur de jeu. | — |
+| `/joinq [serveur]` | `/queue`, `/joinqueue` ; `/rejoindre` sur les serveurs de jeu seulement | Entrer dans la file d'un serveur (serveur sans file : envoi direct). Sans nom : la file `default-queue`. Proxy, et serveurs de jeu pour les menus, PNJ et objets ; là, un plugin qui déclare `/rejoindre` le garde. | — |
 | `/quitterfile` | `/leavequeue`, `/leaveq` | Quitter la file d'attente (proxy). | — |
-| `/<raccourci>` | — | Comme `/rejoindre <serveur>`, un par entrée de `shortcuts` (proxy). | — |
+| `/<raccourci>` | — | Comme `/joinq <serveur>`, un par entrée de `shortcuts` (proxy). | — |
 | `/shqueue reload` | — | Relit `config.yml` et `messages.yml` ; les joueurs en file gardent leur place. Un fichier illisible annule le rechargement. | `shqueue.admin.reload` |
 | `/shqueue list` | — | Files, état des serveurs, joueurs en attente avec leur priorité. | `shqueue.admin.list` |
 | `/shqueue send <joueur> <serveur>` | — | Met un joueur dans la file d'un serveur, ou l'y envoie si personne n'attend. | `shqueue.admin.send` |

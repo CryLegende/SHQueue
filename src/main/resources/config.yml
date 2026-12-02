@@ -1,10 +1,11 @@
 # SHQueue - files d'attente pour entrer sur les serveurs du réseau
 #
-# Le même jar va sur le proxy Velocity (les files) et sur les serveurs de jeu (/rejoindre pour les menus, PNJ et
-# objets). Ce fichier n'existe que sur le proxy : les serveurs de jeu n'ont rien à régler.
+# Le même jar va sur le proxy Velocity (les files) et sur les serveurs de jeu (/joinq, alias /rejoindre, pour les
+# menus, PNJ et objets). Ce fichier n'existe que sur le proxy : les serveurs de jeu n'ont rien à régler.
+# Le proxy ne déclare pas /rejoindre : ce nom reste libre pour les serveurs de jeu (ex. rejoindre l'île d'un ami).
 #
 # Fonctionnement :
-#   - Un serveur listé dans « queues » a une file. Toute connexion vers lui y passe, d'où qu'elle vienne (/rejoindre,
+#   - Un serveur listé dans « queues » a une file. Toute connexion vers lui y passe, d'où qu'elle vienne (/joinq,
 #     raccourci, menu, PNJ, /server, autre plugin) : le joueur entre tout de suite si personne n'attend et que le
 #     serveur peut le recevoir, sinon il entre en file et attend son tour là où il est.
 #   - La file avance de « players-per-send » joueurs toutes les « send-interval-seconds » secondes, la priorité la plus
@@ -20,12 +21,13 @@
 #   - Chaque joueur en file voit une barre de boss : sa place, l'état du serveur, le temps estimé.
 #
 # Commandes des joueurs (sans permission) :
-#   /rejoindre [serveur]        alias /joinq, /queue, /joinqueue
+#   /joinq [serveur]            alias /queue, /joinqueue
 #                               Entrer dans la file d'un serveur (serveur sans file : envoi direct). Sans nom : la file
-#                               « default-queue ». Existe aussi sur les serveurs de jeu, pour les menus, PNJ et objets.
+#                               « default-queue ». Existe aussi sur les serveurs de jeu (avec l'alias /rejoindre), pour les
+#                               menus, PNJ et objets.
 #   /quitterfile                alias /leavequeue, /leaveq
 #                               Quitter la file d'attente.
-#   /<raccourci>                Comme /rejoindre <serveur> (liste « shortcuts »).
+#   /<raccourci>                Comme /joinq <serveur> (liste « shortcuts »).
 #
 # Administration (proxy, depuis les serveurs de jeu : proxycommand shqueue ...) :
 #   /shqueue reload             Relit config.yml et messages.yml ; les joueurs en file gardent leur place. Un fichier
@@ -54,17 +56,12 @@ queues:
     # Places du serveur ; -1 : son max-players
     max-players: -1
 
-# File de /rejoindre tapée sans nom de serveur ; vide : le nom est obligatoire
+# File de /joinq tapée sans nom de serveur ; vide : le nom est obligatoire
 default-queue: jeu
 
-# Commandes du proxy qui mettent dans la file d'un serveur : /jeu = /rejoindre jeu
+# Commandes du proxy qui mettent dans la file d'un serveur : /jeu = /joinq jeu
 shortcuts:
   - jeu
-
-# Serveurs où « /rejoindre <nom> » tapé avec un nom qui n'est pas un serveur du réseau est laissé au serveur de jeu
-# (ex. /rejoindre <pseudo> d'un plugin d'île, qui l'emporte alors sur l'alias /rejoindre de SHQueue côté jeu).
-# Ailleurs, un nom inconnu répond « unknown-server ».
-pass-non-server-names: []
 
 server-status:
   # Secondes entre deux interrogations d'un serveur à file (la demande d'état de la liste des serveurs)
@@ -122,7 +119,7 @@ priority:
   # nombre de secondes. Dans une file, il change de place dès que la lecture apporte un autre niveau.
   refresh-seconds: 300
 
-# Secondes minimum entre deux /rejoindre d'un même joueur
+# Secondes minimum entre deux /joinq d'un même joueur
 command-cooldown-seconds: 3
 
 bossbar:

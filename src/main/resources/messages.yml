@@ -18,7 +18,7 @@ refused-direct: "&7&l« &c&lSH &8&l» {server} &7a refusé votre connexion : &c{
 already-connected: "&7&l« &c&lSH &8&l» &7Vous êtes déjà sur {server}&7."
 unknown-server: "&7&l« &c&lSH &8&l» &7Le serveur &c{name} &7n'existe pas."
 too-fast: "&7&l« &c&lSH &8&l» &7Patientez un instant avant de recommencer."
-join-usage: "&7&l« &c&lSH &8&l» &7Utilisation : &c/rejoindre <serveur>"
+join-usage: "&7&l« &c&lSH &8&l» &7Utilisation : &c/joinq <serveur>"
 player-only: "&7&l« &c&lSH &8&l» &7Commande réservée aux joueurs."
 
 # Raisons quand le serveur n'en donne pas

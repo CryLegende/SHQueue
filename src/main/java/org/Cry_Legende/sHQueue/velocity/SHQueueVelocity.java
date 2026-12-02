@@ -8,7 +8,6 @@ import com.velocitypowered.api.command.SimpleCommand;
 import com.velocitypowered.api.event.EventTask;
 import com.velocitypowered.api.event.PostOrder;
 import com.velocitypowered.api.event.Subscribe;
-import com.velocitypowered.api.event.command.CommandExecuteEvent;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
@@ -39,7 +38,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Côté proxy : les files d'attente, les commandes des joueurs et /shqueue.
@@ -108,7 +106,7 @@ public final class SHQueueVelocity {
         proxy.getChannelRegistrar().register(CHANNEL);
 
         CommandManager commands = proxy.getCommandManager();
-        commands.register(commands.metaBuilder("rejoindre").aliases("joinq", "queue", "joinqueue").plugin(this).build(),
+        commands.register(commands.metaBuilder("joinq").aliases("queue", "joinqueue").plugin(this).build(),
             new JoinCommand());
         commands.register(commands.metaBuilder("quitterfile").aliases("leavequeue", "leaveq").plugin(this).build(),
             new LeaveCommand());
@@ -142,31 +140,6 @@ public final class SHQueueVelocity {
             return null;
         }
         return EventTask.withContinuation(continuation -> service.decideThenResume(event, continuation::resume));
-    }
-
-    /** Noms de /rejoindre sur le proxy. */
-    private static final Set<String> JOIN_LABELS = Set.of("rejoindre", "joinq", "queue", "joinqueue");
-
-    /**
-     * « /rejoindre <nom> » tapé sur un serveur de pass-non-server-names avec un nom qui n'est pas un serveur du réseau
-     * (ex. le pseudo d'un ami pour rejoindre son île) : laissé au serveur de jeu au lieu de répondre « unknown-server ».
-     */
-    @Subscribe
-    public void onCommand(CommandExecuteEvent event) {
-        Settings current = settings;
-        if (current == null || current.passNonServerNames().isEmpty() || !event.getResult().isAllowed()
-            || !(event.getCommandSource() instanceof Player player)) {
-            return;
-        }
-        String[] words = event.getCommand().trim().split("\\s+");
-        if (words.length < 2 || !JOIN_LABELS.contains(words[0].toLowerCase(Locale.ROOT))
-            || proxy.getServer(words[1]).isPresent()) {
-            return;
-        }
-        String on = player.getCurrentServer().map(c -> c.getServerInfo().getName().toLowerCase(Locale.ROOT)).orElse("");
-        if (current.passNonServerNames().contains(on)) {
-            event.setResult(CommandExecuteEvent.CommandResult.forwardToServer());
-        }
     }
 
     @Subscribe
@@ -230,7 +203,7 @@ public final class SHQueueVelocity {
         }
         shortcutCommands.clear();
         for (String shortcut : settings.shortcuts()) {
-            if (List.of("rejoindre", "joinq", "queue", "joinqueue", "quitterfile", "leavequeue", "leaveq", "shqueue")
+            if (List.of("joinq", "queue", "joinqueue", "quitterfile", "leavequeue", "leaveq", "shqueue")
                 .contains(shortcut)) {
                 logger.warn("Raccourci « {} » ignoré : c'est déjà une commande de SHQueue.", shortcut);
                 continue;
@@ -257,7 +230,7 @@ public final class SHQueueVelocity {
             .toList();
     }
 
-    /** /rejoindre [serveur]. */
+    /** /joinq [serveur]. */
     private final class JoinCommand implements SimpleCommand {
         @Override
         public void execute(Invocation invocation) {
@@ -293,7 +266,7 @@ public final class SHQueueVelocity {
         }
     }
 
-    /** /opale... : comme /rejoindre opale. */
+    /** /opale... : comme /joinq opale. */
     private final class ShortcutCommand implements SimpleCommand {
         private final String server;
 

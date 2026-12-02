@@ -510,7 +510,7 @@ final class QueueService {
         return null;
     }
 
-    /** /rejoindre, raccourci ou /shqueue send : le joueur veut aller sur ce serveur. */
+    /** /joinq, raccourci ou /shqueue send : le joueur veut aller sur ce serveur. */
     void request(Player player, String serverName, CommandSource admin) {
         run(() -> {
             if (!player.isActive()) {
