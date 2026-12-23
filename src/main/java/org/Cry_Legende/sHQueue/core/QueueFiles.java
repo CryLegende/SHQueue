@@ -69,7 +69,7 @@ public final class QueueFiles {
             if (!text.isEmpty() && text.charAt(0) == '﻿') {
                 text = text.substring(1);
             }
-            Map<?, ?> loaded = asMap(new Yaml().load(text));
+            Map<?, ?> loaded = asMap(new Yaml().load(FusionYaml.lecteur(text)));
             if (jar == null) {
                 return loaded;
             }
@@ -80,7 +80,7 @@ public final class QueueFiles {
                 try {
                     Files.writeString(file, fusion.texte, StandardCharsets.UTF_8,
                         StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING);
-                    loaded = asMap(new Yaml().load(fusion.texte));
+                    loaded = asMap(new Yaml().load(FusionYaml.lecteur(fusion.texte)));
                     journal.info(name + " : " + fusion.ajouts.size() + " option(s) ajoutée(s) : " + String.join(", ", fusion.ajouts));
                 } catch (IOException e) {
                     journal.warn(name + " : écriture impossible (" + e.getMessage() + "), les valeurs du jar s'appliquent aux options nouvelles.");
@@ -104,7 +104,7 @@ public final class QueueFiles {
             if (in == null) {
                 return Map.of();
             }
-            return asMap(new Yaml().load(new String(in.readAllBytes(), StandardCharsets.UTF_8)));
+            return asMap(new Yaml().load(FusionYaml.lecteur(new String(in.readAllBytes(), StandardCharsets.UTF_8))));
         } catch (IOException | RuntimeException e) {
             return Map.of();
         }
