@@ -122,6 +122,18 @@ priority:
 # Secondes minimum entre deux /joinq d'un même joueur
 command-cooldown-seconds: 3
 
+# Temps montré dans la barre. Pendant un redémarrage : la durée habituelle d'un redémarrage, moins le temps déjà
+# passé, plus l'attente due à la place dans la file (players-per-send et send-interval-seconds). La durée habituelle
+# est mesurée par le proxy et gardée dans redemarrages.txt ; tant qu'aucune n'est connue, aucun temps n'est montré.
+estimate:
+  # Nombre de redémarrages gardés par serveur ; la durée habituelle est celle du milieu (médiane)
+  restarts-kept: 10
+  # Une coupure plus courte (pic de charge) ou plus longue (panne, arrêt voulu) n'est pas gardée
+  restart-min-seconds: 20
+  restart-max-seconds: 900
+  # Redémarrage plus long que d'habitude : sous cette attente de file, la barre dit « d'un instant à l'autre »
+  soon-under-seconds: 30
+
 bossbar:
   enabled: true
   # Couleurs : PINK, BLUE, RED, GREEN, YELLOW, PURPLE, WHITE

@@ -51,7 +51,7 @@ import java.util.Map;
 )
 public final class SHQueueVelocity {
 
-    static final String VERSION = "1.3";
+    static final String VERSION = "1.4";
 
     private static final String ADMIN_PERMISSION = "shqueue.admin";
     private static final List<String> ADMIN_SUBCOMMANDS = List.of("reload", "list", "send");
@@ -101,7 +101,7 @@ public final class SHQueueVelocity {
             logger.error("{} illisible, textes du jar utilisés : {}", e.file(), e.detail());
             messages = new Messages(Map.of(), QueueFiles.bundled("messages.yml"));
         }
-        service = new QueueService(proxy, logger, settings, messages);
+        service = new QueueService(proxy, logger, dataFolder, settings, messages);
         service.start();
         proxy.getChannelRegistrar().register(CHANNEL);
 

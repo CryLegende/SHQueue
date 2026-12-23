@@ -29,12 +29,18 @@ public final class WaitingLine {
         private boolean sending;
         private long sendingSince;
         private boolean sendingNoticeDue = true;
+        private final Countdown countdown = new Countdown();
 
         Entry(UUID id, String name, int priority, long joinedAt) {
             this.id = id;
             this.name = name;
             this.priority = priority;
             this.joinedAt = joinedAt;
+        }
+
+        /** Le temps d'attente montré à ce joueur. */
+        public Countdown countdown() {
+            return countdown;
         }
 
         public UUID id() {

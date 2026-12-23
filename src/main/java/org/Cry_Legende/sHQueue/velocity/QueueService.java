@@ -15,6 +15,7 @@ import net.kyori.adventure.text.event.HoverEvent;
 import org.Cry_Legende.sHQueue.core.Messages;
 import org.Cry_Legende.sHQueue.core.QueueProtocol;
 import org.Cry_Legende.sHQueue.core.RefusalStreak;
+import org.Cry_Legende.sHQueue.core.RestartHistory;
 import org.Cry_Legende.sHQueue.core.SendWindow;
 import org.Cry_Legende.sHQueue.core.ServerHealth;
 import org.Cry_Legende.sHQueue.core.Settings;
@@ -22,6 +23,8 @@ import org.Cry_Legende.sHQueue.core.Status;
 import org.Cry_Legende.sHQueue.core.WaitingLine;
 import org.slf4j.Logger;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -95,6 +98,7 @@ final class QueueService {
     private final ScheduledExecutorService thread;
     private final PriorityDatabase database;
     private final Display display = new Display();
+    private final RestartHistory restarts;
 
     private Settings settings;
     private Messages messages;
@@ -116,7 +120,7 @@ final class QueueService {
     /** Connexions lancées par la file elle-même (joueur -> serveur) : onPreConnect les laisse passer. */
     private final Map<UUID, String> ownConnections = new ConcurrentHashMap<>();
 
-    QueueService(ProxyServer proxy, Logger logger, Settings settings, Messages messages) {
+    QueueService(ProxyServer proxy, Logger logger, Path dataFolder, Settings settings, Messages messages) {
         this.proxy = proxy;
         this.logger = logger;
         this.thread = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -125,6 +129,12 @@ final class QueueService {
             return t;
         });
         this.database = new PriorityDatabase(logger, settings);
+        this.restarts = new RestartHistory(dataFolder.resolve("redemarrages.txt"));
+        try {
+            restarts.load();
+        } catch (IOException e) {
+            logger.warn("redemarrages.txt illisible, durée des redémarrages inconnue : {}", e.getMessage());
+        }
         apply(settings, messages);
     }
 
@@ -259,10 +269,27 @@ final class QueueService {
                 logger.info("{} répond de nouveau : la file repart dans {} s ({} joueur(s) en attente).", line.server,
                     settings.readyAfterMillis() / 1000, line.waiting.size());
                 line.dirty = true;
+                remember(line);
             }
         } else if (line.health.missed(now, settings.downAfterMissedPings())) {
             logger.info("{} ne répond plus : les joueurs attendent sa réouverture ({} en file).", line.server, line.waiting.size());
             line.dirty = true;
+        }
+    }
+
+    /** Un redémarrage vient de finir : sa durée sert aux prochaines estimations. */
+    private void remember(Line line) {
+        long outage = line.health.lastOutage();
+        if (!restarts.record(line.server, outage, settings.restartMinMillis(), settings.restartMaxMillis(),
+            settings.restartsKept())) {
+            return;
+        }
+        logger.info("{} a redémarré en {} s (durée habituelle : {} s).", line.server, outage / 1000,
+            restarts.typical(line.server) / 1000);
+        try {
+            restarts.save();
+        } catch (IOException e) {
+            logger.warn("redemarrages.txt non enregistré : {}", e.getMessage());
         }
     }
 
@@ -883,29 +910,66 @@ final class QueueService {
             String text;
             BossBar.Color color;
             if (entry.sending()) {
-                text = bar("sending", line, position, size, now);
+                text = bar("sending", line, position, size, "", "");
                 color = sending;
                 progress = 1f;
             } else if (entry.failures() > 0 && entry.retryAt() > now) {
-                text = bar("retry", line, position, size, now, "{seconds}",
+                entry.countdown().clear();
+                text = bar("retry", line, position, size, "", "", "{seconds}",
                     String.valueOf(Math.max(1, (entry.retryAt() - now + 999) / 1000)));
                 color = closed;
-            } else if (status == Status.ONLINE) {
-                text = bar("online", line, position, size, now, "{eta}", eta(line, position));
-                color = waiting;
             } else {
-                text = bar(status.key(), line, position, size, now);
-                color = status == Status.FULL ? waiting : closed;
+                long wait = estimate(line, entry, position, status, now);
+                String eta = wait < 0 ? "" : wait == 0 ? messages.get("eta.soon") : messages.get("eta.time", "{eta}", duration(wait));
+                text = bar(status.key(), line, position, size, eta, wait < 0 ? "" : duration(Math.max(wait, 5000)));
+                color = status == Status.ONLINE || status == Status.FULL ? waiting : closed;
             }
             display.update(player, text, color, progress);
         }
     }
 
-    private String bar(String key, Line line, int position, int size, long now, String... extra) {
+    /**
+     * Attente montrée au joueur (ms) : -1 si le proxy ne peut pas la savoir (serveur qui refuse tout le monde, durée
+     * de redémarrage encore inconnue, arrêt bien plus long qu'un redémarrage), 0 pour « d'un instant à l'autre ».
+     */
+    private long estimate(Line line, WaitingLine.Entry entry, int position, Status status, long now) {
+        long batches = (position + line.settings.playersPerSend() - 1L) / line.settings.playersPerSend();
+        long queue = batches * line.settings.sendIntervalMillis();
+        boolean down = status == Status.RESTARTING || status == Status.OFFLINE;
+        long estimate;
+        if (down) {
+            long typical = restarts.typical(line.server);
+            long start = line.health.outageStart();
+            long left = typical < 0 || start <= 0 ? -1 : typical - (now - start);
+            if (typical < 0 || start <= 0 || status == Status.OFFLINE && left <= 0) {
+                entry.countdown().clear();
+                return -1;
+            }
+            if (left > 0) {
+                estimate = left + settings.readyAfterMillis() + queue;
+            } else {
+                // plus long que d'habitude : seule la part de la file reste connue
+                estimate = queue <= settings.soonUnderMillis() ? 0 : queue;
+            }
+        } else if (status == Status.STARTING) {
+            estimate = line.health.answeringSince() + settings.readyAfterMillis() - now + queue;
+        } else if (status == Status.ONLINE || status == Status.FULL) {
+            estimate = queue;
+        } else {
+            entry.countdown().clear();
+            return -1;
+        }
+        long shown = entry.countdown().update(now, estimate, position, down, status == Status.FULL);
+        return shown <= 5000 ? 0 : shown;
+    }
+
+    private String bar(String key, Line line, int position, int size, String wait, String eta, String... extra) {
         String[] base = {
             "{server}", line.settings.displayName(),
             "{position}", String.valueOf(position),
-            "{size}", String.valueOf(size)
+            "{size}", String.valueOf(size),
+            "{wait}", wait,
+            "{eta}", eta
         };
         String[] all = new String[base.length + extra.length];
         System.arraycopy(base, 0, all, 0, base.length);
@@ -913,15 +977,17 @@ final class QueueService {
         return messages.get("bossbar." + key, all);
     }
 
-    /** Temps estimé : la cadence réglée, arrondie à 5 s sous la minute, à la minute au-dessus. */
-    private String eta(Line line, int position) {
-        long batches = (position + line.settings.playersPerSend() - 1L) / line.settings.playersPerSend();
-        long seconds = Math.max(1, Math.round(batches * line.settings.sendIntervalMillis() / 1000.0));
+    /** « 45 s », « 1 min 20 s », « 3 min » : arrondi aux 5 secondes supérieures. */
+    private String duration(long millis) {
+        long seconds = (Math.max(1, millis) + 4999) / 5000 * 5;
+        String minutes = String.valueOf(seconds / 60);
+        String rest = String.valueOf(seconds % 60);
         if (seconds < 60) {
-            long rounded = Math.max(5, ((seconds + 4) / 5) * 5);
-            return messages.get("eta.seconds", "{seconds}", String.valueOf(rounded));
+            return messages.get("eta.seconds", "{seconds}", rest);
         }
-        return messages.get("eta.minutes", "{minutes}", String.valueOf((seconds + 59) / 60));
+        return seconds % 60 == 0
+            ? messages.get("eta.minutes", "{minutes}", minutes)
+            : messages.get("eta.minutes-seconds", "{minutes}", minutes, "{seconds}", rest);
     }
 
     // ------------------------------------------------------------------ messages

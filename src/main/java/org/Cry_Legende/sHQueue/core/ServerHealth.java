@@ -13,6 +13,9 @@ public final class ServerHealth {
     private boolean answering;
     private long answeringSince;
     private long downSince;
+    /** Début de la coupure en cours (annonce du redémarrage, sinon fermeture), 0 si le proxy ne l'a pas vu. */
+    private long outageStart;
+    private long lastOutage;
     private int failedPings;
     private int announcedMax = -1;
     private boolean pingInFlight;
@@ -33,6 +36,8 @@ public final class ServerHealth {
             answeringSince = 0;
         } else if (reopened) {
             answeringSince = now;
+            lastOutage = outageStart > 0 ? now - outageStart : 0;
+            outageStart = 0;
         }
         known = true;
         answering = true;
@@ -92,6 +97,7 @@ public final class ServerHealth {
     }
 
     private void close(long now) {
+        outageStart = answering ? (restartAnnouncedAt > 0 ? restartAnnouncedAt : now) : 0;
         answering = false;
         downSince = now;
         restartAnnouncedAt = 0;
@@ -111,6 +117,16 @@ public final class ServerHealth {
 
     public long downSince() {
         return downSince;
+    }
+
+    /** Début de la coupure en cours, y compris le redémarrage annoncé ; 0 s'il n'est pas connu. */
+    public long outageStart() {
+        return answering ? restartAnnouncedAt : outageStart;
+    }
+
+    /** Durée de la dernière coupure vue en entier (ms), 0 si aucune. */
+    public long lastOutage() {
+        return lastOutage;
     }
 
     /** Places annoncées par le serveur (max-players), -1 si inconnues. */
