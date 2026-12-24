@@ -190,7 +190,7 @@ public final class SHQueueVelocity {
     @Subscribe
     public void onDisconnect(DisconnectEvent event) {
         if (service != null) {
-            service.disconnected(event.getPlayer().getUniqueId());
+            service.disconnected(event.getPlayer());
         }
     }
 

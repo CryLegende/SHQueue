@@ -719,6 +719,8 @@ final class QueueService {
     /** Le joueur vient de se connecter au proxy : son niveau est lu tout de suite, avant qu'il demande une file. */
     void loggedIn(Player player) {
         run(() -> {
+            // rien ne reste d'une connexion précédente, même si son départ n'est annoncé qu'après cette arrivée
+            forgetSession(player.getUniqueId());
             if (player.isActive()) {
                 refreshLevel(player, System.currentTimeMillis(), true);
             }
@@ -862,30 +864,36 @@ final class QueueService {
         });
     }
 
-    /** Le joueur a quitté le proxy. */
-    void disconnected(UUID id) {
+    /**
+     * Une connexion au proxy se termine. Velocity l'annonce aussi, avec le même UUID, pour une tentative refusée parce que le
+     * compte est déjà en jeu : le joueur en jeu n'a pas bougé, il garde sa place, sa priorité et son bypass.
+     */
+    void disconnected(Player player) {
         run(() -> {
-            Line line = queuedIn.remove(id);
-            if (line != null) {
-                line.waiting.remove(id);
-                line.dirty = true;
+            UUID id = player.getUniqueId();
+            if (proxy.getPlayer(id).filter(present -> present != player).isEmpty()) {
+                forgetSession(id);
             }
-            for (Line other : lines.values()) {
-                other.directSends.remove(id);
-            }
-            display.forget(id);
-            ownConnections.remove(id);
-            requeue.remove(id);
-            lastCommand.remove(id);
-            lastNotice.remove(id);
-            levels.remove(id);
-            levelsPending.remove(id);
-            reportedBypass.remove(id);
         });
     }
 
-    void hideAll() {
-        run(() -> display.hideAll(id -> proxy.getPlayer(id).orElse(null)));
+    private void forgetSession(UUID id) {
+        Line line = queuedIn.remove(id);
+        if (line != null) {
+            line.waiting.remove(id);
+            line.dirty = true;
+        }
+        for (Line other : lines.values()) {
+            other.directSends.remove(id);
+        }
+        display.forget(id);
+        ownConnections.remove(id);
+        requeue.remove(id);
+        lastCommand.remove(id);
+        lastNotice.remove(id);
+        levels.remove(id);
+        levelsPending.remove(id);
+        reportedBypass.remove(id);
     }
 
     // ------------------------------------------------------------------ affichage
