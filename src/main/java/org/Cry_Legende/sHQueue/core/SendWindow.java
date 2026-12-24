@@ -31,11 +31,6 @@ public final class SendWindow {
         return now - windowStart >= intervalMillis || used < Math.max(1, perWindow);
     }
 
-    /** Heure (ms) du prochain intervalle. */
-    public long nextWindowAt(long intervalMillis) {
-        return windowStart + intervalMillis;
-    }
-
     private void roll(long now, long intervalMillis) {
         if (now - windowStart >= intervalMillis) {
             windowStart = now;

@@ -53,11 +53,7 @@ public final class RefusalStreak {
         return players.keySet();
     }
 
-    /** Envois arrêtés jusqu'à cette heure (ms) ; 0 : pas d'arrêt. */
-    public long pausedUntil() {
-        return pausedUntil;
-    }
-
+    /** Les envois sont-ils arrêtés en ce moment ? */
     public boolean paused(long now) {
         return pausedUntil > now;
     }

@@ -1,6 +1,7 @@
 package org.Cry_Legende.sHQueue.bukkit;
 
 import org.Cry_Legende.sHQueue.core.QueueProtocol;
+import org.Cry_Legende.socle.Socle;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
@@ -8,8 +9,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.permissions.Permission;
-import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.ByteArrayOutputStream;
@@ -19,9 +18,9 @@ import java.io.IOException;
 /**
  * Côté serveur de jeu, sans fichier de configuration (tout se règle sur le proxy) :
  * <ul>
- * <li>/joinq (alias /rejoindre, laissé à un autre plugin qui le déclare) pour les menus, PNJ, objets et plugins qui lancent une commande au nom du joueur (une commande tapée
- * par le joueur est prise par le proxy avant d'arriver ici) : elle demande le serveur au proxy comme le ferait un menu,
- * et SHQueue côté proxy fait passer la demande par la file ;</li>
+ * <li>/joinq (alias /rejoindre, laissé à un autre plugin qui le déclare) pour les menus, PNJ, objets et plugins qui lancent
+ * une commande au nom du joueur (/joinq tapé par le joueur est pris par le proxy avant d'arriver ici) : elle demande le serveur
+ * au proxy comme le ferait un menu, et SHQueue côté proxy fait passer la demande par la file ;</li>
  * <li>à l'arrivée d'un joueur, son bypass (shqueue.bypass) est transmis au proxy : il vient du LuckPerms partagé par
  * les serveurs. La priorité n'est plus une permission : le proxy lit le niveau du joueur dans la base.</li>
  * </ul>
@@ -34,16 +33,10 @@ public final class SHQueueBukkit extends JavaPlugin implements Listener {
 
     @Override
     public void onEnable() {
-        // Un premier chargement à chaud n'enregistre pas les permissions de plugin.yml : on le fait soi-même
-        PluginManager pm = getServer().getPluginManager();
-        for (Permission permission : getPluginMeta().getPermissions()) {
-            if (pm.getPermission(permission.getName()) == null) {
-                pm.addPermission(permission);
-            }
-        }
+        Socle.demarrer(this);
         getServer().getMessenger().registerOutgoingPluginChannel(this, BUNGEE_CHANNEL);
         getServer().getMessenger().registerOutgoingPluginChannel(this, QueueProtocol.CHANNEL);
-        pm.registerEvents(this, this);
+        getServer().getPluginManager().registerEvents(this, this);
         PluginCommand command = getCommand("joinq");
         if (command != null) {
             command.setExecutor(this);
