@@ -151,7 +151,10 @@ public record Settings(
         return fallback;
     }
 
-    /** Lecture par chemin (sections séparées par des points), le fichier du serveur d'abord, celui du jar ensuite. */
+    /**
+     * Lecture par chemin (sections séparées par des points), le fichier du serveur d'abord, celui du jar ensuite : aussi
+     * quand la valeur du serveur est du mauvais genre (« oui », un mot à la place d'une liste), comme le dit la console.
+     */
     private static final class Reader {
         private final Map<?, ?> file;
         private final Map<?, ?> bundled;
@@ -178,12 +181,11 @@ public record Settings(
         }
 
         boolean bool(String path) {
-            Object value = raw(path);
-            return value instanceof Boolean b ? b : Boolean.parseBoolean(String.valueOf(value));
+            return lookup(file, path) instanceof Boolean b ? b : Boolean.TRUE.equals(lookup(bundled, path));
         }
 
         List<String> list(String path) {
-            Object value = raw(path);
+            Object value = lookup(file, path) instanceof List<?> mine ? mine : lookup(bundled, path);
             List<String> result = new ArrayList<>();
             if (value instanceof List<?> list) {
                 for (Object item : list) {
