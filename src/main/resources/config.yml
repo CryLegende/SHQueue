@@ -29,7 +29,7 @@
 #                               Quitter la file d'attente.
 #   /<raccourci>                Comme /joinq <serveur> (liste « shortcuts »).
 #
-# Administration (proxy, depuis les serveurs de jeu : proxycommand shqueue ...) :
+# Administration (dans la console du proxy) :
 #   /shqueue reload             Relit config.yml et messages.yml ; les joueurs en file gardent leur place. Un fichier
 #                               illisible annule le rechargement et l'ancienne configuration reste active.
 #                                                                                       shqueue.admin.reload

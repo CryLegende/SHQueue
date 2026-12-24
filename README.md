@@ -45,7 +45,7 @@ Utilisé sur : **Opale · Lobby · Login · Proxy**.
 | `/shqueue list` | — | Files, état des serveurs, joueurs en attente avec leur priorité. | `shqueue.admin.list` |
 | `/shqueue send <joueur> <serveur>` | — | Met un joueur dans la file d'un serveur, ou l'y envoie si personne n'attend. | `shqueue.admin.send` |
 
-`/shqueue` n'existe que sur le proxy ; depuis un serveur de jeu : `proxycommand shqueue ...`.
+`/shqueue` n'existe que sur le proxy : elle se tape dans sa console, ou en jeu quand le proxy ne la refuse pas.
 
 ## Permissions
 

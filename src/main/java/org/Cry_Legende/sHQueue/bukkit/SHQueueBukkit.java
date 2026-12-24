@@ -51,7 +51,7 @@ public final class SHQueueBukkit extends JavaPlugin implements Listener {
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!(sender instanceof Player player)) {
-            getLogger().info("/" + label + " se lance au nom d'un joueur (menu, PNJ, objet) ; depuis la console : proxycommand shqueue send <joueur> <serveur>");
+            getLogger().info("/" + label + " se lance au nom d'un joueur (menu, PNJ, objet) ; pour envoyer un joueur soi-même : shqueue send <joueur> <serveur>, dans la console du proxy");
             return true;
         }
         if (args.length != 1 || args[0].isBlank()) {
