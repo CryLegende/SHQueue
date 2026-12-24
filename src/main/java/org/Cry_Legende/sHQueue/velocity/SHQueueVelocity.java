@@ -28,6 +28,7 @@ import org.Cry_Legende.sHQueue.core.Messages;
 import org.Cry_Legende.sHQueue.core.QueueFiles;
 import org.Cry_Legende.sHQueue.core.QueueProtocol;
 import org.Cry_Legende.sHQueue.core.Settings;
+import org.Cry_Legende.socle.FichierYaml;
 import org.slf4j.Logger;
 
 import java.io.ByteArrayInputStream;
@@ -61,7 +62,6 @@ public final class SHQueueVelocity {
     private final ProxyServer proxy;
     private final Logger logger;
     private final Path dataFolder;
-    private final QueueFiles.Journal journal;
 
     private QueueService service;
     private volatile Settings settings;
@@ -73,32 +73,21 @@ public final class SHQueueVelocity {
         this.proxy = proxy;
         this.logger = logger;
         this.dataFolder = dataFolder;
-        this.journal = new QueueFiles.Journal() {
-            @Override
-            public void info(String message) {
-                logger.info(message);
-            }
-
-            @Override
-            public void warn(String message) {
-                logger.warn(message);
-            }
-        };
     }
 
     @Subscribe
     public void onProxyInitialize(ProxyInitializeEvent event) {
         // Un fichier illisible n'empêche pas le démarrage : les valeurs du jar servent jusqu'au prochain reload
         try {
-            settings = Settings.of(QueueFiles.read(dataFolder, "config.yml", journal, "queues"), QueueFiles.bundled("config.yml"));
-        } catch (QueueFiles.ReadError e) {
-            logger.error("{} illisible, valeurs du jar utilisées : {}", e.file(), e.detail());
+            settings = readSettings();
+        } catch (IOException e) {
+            logger.error("config.yml illisible, valeurs du jar utilisées : {}", QueueFiles.problem(e));
             settings = Settings.of(Map.of(), QueueFiles.bundled("config.yml"));
         }
         try {
-            messages = new Messages(QueueFiles.read(dataFolder, "messages.yml", journal), QueueFiles.bundled("messages.yml"));
-        } catch (QueueFiles.ReadError e) {
-            logger.error("{} illisible, textes du jar utilisés : {}", e.file(), e.detail());
+            messages = readMessages();
+        } catch (IOException e) {
+            logger.error("messages.yml illisible, textes du jar utilisés : {}", QueueFiles.problem(e));
             messages = new Messages(Map.of(), QueueFiles.bundled("messages.yml"));
         }
         service = new QueueService(proxy, logger, dataFolder, settings, messages);
@@ -113,6 +102,16 @@ public final class SHQueueVelocity {
         commands.register(commands.metaBuilder("shqueue").plugin(this).build(), new AdminCommand());
         registerShortcuts();
         logger.info("SHQueue : {} file(s) ({}).", settings.queues().size(), String.join(", ", settings.queues().keySet()));
+    }
+
+    private Settings readSettings() throws IOException {
+        return Settings.of(FichierYaml.charger(dataFolder, "config.yml", logger::info, logger::warn, "queues"),
+            QueueFiles.bundled("config.yml"));
+    }
+
+    private Messages readMessages() throws IOException {
+        return new Messages(FichierYaml.charger(dataFolder, "messages.yml", logger::info, logger::warn),
+            QueueFiles.bundled("messages.yml"));
     }
 
     @Subscribe
@@ -335,12 +334,14 @@ public final class SHQueueVelocity {
         private void reload(CommandSource source) {
             Settings loaded;
             Messages loadedMessages;
+            String file = "config.yml";
             try {
-                loaded = Settings.of(QueueFiles.read(dataFolder, "config.yml", journal, "queues"), QueueFiles.bundled("config.yml"));
-                loadedMessages = new Messages(QueueFiles.read(dataFolder, "messages.yml", journal), QueueFiles.bundled("messages.yml"));
-            } catch (QueueFiles.ReadError e) {
-                logger.error("Reload annulé, {} illisible : {}", e.file(), e.detail());
-                send(source, "admin.reload-error", "{file}", e.file(), "{error}", e.detail());
+                loaded = readSettings();
+                file = "messages.yml";
+                loadedMessages = readMessages();
+            } catch (IOException e) {
+                logger.error("Rechargement annulé, {} illisible : {}", file, QueueFiles.problem(e));
+                send(source, "admin.reload-error", "{file}", file, "{error}", QueueFiles.problem(e));
                 return;
             }
             settings = loaded;
