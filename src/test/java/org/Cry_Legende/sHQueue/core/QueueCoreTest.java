@@ -1,5 +1,6 @@
 package org.Cry_Legende.sHQueue.core;
 
+import org.Cry_Legende.socle.FusionYaml;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;

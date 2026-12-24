@@ -4,6 +4,13 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
+    <parent>
+        <groupId>org.Cry_Legende</groupId>
+        <artifactId>SHSocle-parent</artifactId>
+        <version>1.0</version>
+        <relativePath/>
+    </parent>
+
     <groupId>org.Cry_Legende</groupId>
     <artifactId>SHQueue</artifactId>
     <version>1.4</version>
@@ -13,8 +20,7 @@
     <description>Files d'attente pour entrer sur les serveurs du réseau</description>
 
     <properties>
-        <java.version>25</java.version>
-        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <socle.paquet>org.Cry_Legende.sHQueue.bukkit.socle</socle.paquet>
     </properties>
 
     <build>
@@ -24,7 +30,6 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.13.0</version>
                 <configuration>
                     <release>${java.version}</release>
                     <compilerArgs>
@@ -35,13 +40,7 @@
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.5.2</version>
-            </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version>3.6.2</version>
                 <executions>
                     <execution>
                         <phase>package</phase>
@@ -51,6 +50,10 @@
                         <configuration>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <relocations>
+                                <relocation>
+                                    <pattern>org.Cry_Legende.socle</pattern>
+                                    <shadedPattern>${socle.paquet}</shadedPattern>
+                                </relocation>
                                 <relocation>
                                     <pattern>org.yaml.snakeyaml</pattern>
                                     <shadedPattern>org.Cry_Legende.sHQueue.libs.snakeyaml</shadedPattern>
@@ -92,22 +95,6 @@
                 </executions>
             </plugin>
         </plugins>
-        <resources>
-            <resource>
-                <directory>src/main/resources</directory>
-                <filtering>true</filtering>
-                <includes>
-                    <include>plugin.yml</include>
-                </includes>
-            </resource>
-            <resource>
-                <directory>src/main/resources</directory>
-                <filtering>false</filtering>
-                <excludes>
-                    <exclude>plugin.yml</exclude>
-                </excludes>
-            </resource>
-        </resources>
     </build>
 
     <repositories>
@@ -133,16 +120,16 @@
 
     <dependencies>
         <dependency>
+            <groupId>org.Cry_Legende</groupId>
+            <artifactId>socle</artifactId>
+        </dependency>
+        <dependency>
             <groupId>io.papermc.paper</groupId>
             <artifactId>paper-api</artifactId>
-            <version>26.3.build.209-stable</version>
-            <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>com.velocitypowered</groupId>
             <artifactId>velocity-api</artifactId>
-            <version>3.5.1</version>
-            <scope>provided</scope>
         </dependency>
         <dependency>
             <groupId>org.yaml</groupId>
@@ -159,8 +146,6 @@
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
-            <version>5.11.3</version>
-            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>

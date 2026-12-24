@@ -1,5 +1,6 @@
 package org.Cry_Legende.sHQueue.core;
 
+import org.Cry_Legende.socle.FusionYaml;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.IOException;
