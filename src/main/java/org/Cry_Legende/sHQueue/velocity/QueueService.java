@@ -142,8 +142,18 @@ final class QueueService {
         thread.scheduleAtFixedRate(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
 
+    /** Les barres d'attente sont retirées d'abord : après un rechargement à chaud, plus personne ne pourrait les enlever de l'écran. */
     void shutdown() {
-        thread.shutdownNow();
+        run(() -> display.hideAll(id -> proxy.getPlayer(id).orElse(null)));
+        thread.shutdown();
+        try {
+            if (!thread.awaitTermination(2, TimeUnit.SECONDS)) {
+                thread.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            thread.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
         database.close();
     }
 

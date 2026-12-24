@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** La file devant un faux proxy : qui garde sa place, qui la perd. */
@@ -40,6 +41,7 @@ class QueueServiceTest {
     /** Joueurs que le proxy connaît, comme VelocityServer.getPlayer(UUID). */
     private final Map<UUID, Player> online = new ConcurrentHashMap<>();
     private final List<String> read = new CopyOnWriteArrayList<>();
+    private final List<String> bars = new CopyOnWriteArrayList<>();
     private QueueService service;
 
     @BeforeEach
@@ -65,7 +67,8 @@ class QueueServiceTest {
             "sendMessage", args -> {
                 read.add(PlainTextComponentSerializer.plainText().serialize((Component) args[0]));
                 return null;
-            }));
+            },
+            "showBossBar", args -> bars.add("montrée"), "hideBossBar", args -> bars.add("retirée")));
     }
 
     private void settle() throws InterruptedException {
@@ -113,6 +116,15 @@ class QueueServiceTest {
         service.loggedIn(after);
         service.disconnected(before);
         assertTrue(leaving(after).contains("aucune file"), read.toString());
+    }
+
+    @Test
+    void stoppingRemovesTheBarFromTheScreen() {
+        Player alice = connection();
+        online.put(ALICE, alice);
+        service.request(alice, "opale", null);
+        service.shutdown();
+        assertEquals(List.of("montrée", "retirée"), bars);
     }
 
     /** Un objet de Velocity qui répond comme dit, et rien ailleurs. */
