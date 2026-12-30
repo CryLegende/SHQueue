@@ -52,7 +52,7 @@ import java.util.Map;
 )
 public final class SHQueueVelocity {
 
-    static final String VERSION = "1.5.0";
+    static final String VERSION = "1.6.0";
 
     private static final String ADMIN_PERMISSION = "shqueue.admin";
     private static final List<String> ADMIN_SUBCOMMANDS = List.of("reload", "list", "send");
@@ -141,12 +141,22 @@ public final class SHQueueVelocity {
         return EventTask.withContinuation(continuation -> service.decideThenResume(event, continuation::resume));
     }
 
-    @Subscribe
+    /**
+     * Expulsé pour un redémarrage : le proxy le déplace sans lui écrire en rouge « vous avez été déconnecté », puisqu'il y retourne tout seul.
+     * La file le lui dit à son arrivée. En dernier : le serveur de repli choisi par un autre plugin est gardé.
+     */
+    @Subscribe(order = PostOrder.LAST)
     public void onKicked(KickedFromServerEvent event) {
-        if (service != null && !event.kickedDuringServerConnect()) {
-            service.kicked(event.getPlayer(), event.getServer().getServerInfo().getName(),
-                event.getServerKickReason().orElse(Component.empty()));
+        if (service == null || event.kickedDuringServerConnect()) {
+            return;
         }
+        String server = event.getServer().getServerInfo().getName();
+        Component reason = event.getServerKickReason().orElse(Component.empty());
+        if (event.getResult() instanceof KickedFromServerEvent.RedirectPlayer redirect && settings.requeueOnKick()
+            && service.isQueueServer(server) && QueueService.matches(Text.plain(reason, 400), settings.requeueReasons())) {
+            event.setResult(KickedFromServerEvent.RedirectPlayer.create(redirect.getServer(), Component.empty()));
+        }
+        service.kicked(event.getPlayer(), server, reason);
     }
 
     @Subscribe

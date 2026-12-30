@@ -19,7 +19,6 @@ public record Settings(
     long pingTimeoutMillis,
     int downAfterMissedPings,
     long readyAfterMillis,
-    long calmAfterMillis,
     long restartingMaxMillis,
     long restartKickWaitMillis,
     long retryAfterMillis,
@@ -50,16 +49,10 @@ public record Settings(
     /**
      * Réglages d'une file.
      *
-     * @param playersPerSend     joueurs envoyés par intervalle quand le serveur vient de rouvrir
-     * @param calmPlayersPerSend joueurs envoyés par intervalle le reste du temps
+     * @param enteringAtOnce  joueurs qui peuvent être en train d'entrer au même moment
+     * @param slowEntryMillis au-delà, un joueur pas encore entré (jeu lent à charger) ne retient plus le suivant
      */
-    public record QueueSettings(String server, String displayName, int playersPerSend, int calmPlayersPerSend, long sendIntervalMillis,
-                                int maxPlayers) {
-
-        /** Joueurs qui peuvent entrer dans un même intervalle. */
-        public int perInterval(boolean calm) {
-            return calm ? calmPlayersPerSend : playersPerSend;
-        }
+    public record QueueSettings(String server, String displayName, int enteringAtOnce, long slowEntryMillis, int maxPlayers) {
     }
 
     public static Settings of(Map<?, ?> file, Map<?, ?> bundled) {
@@ -70,14 +63,11 @@ public record Settings(
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 String server = String.valueOf(entry.getKey()).toLowerCase(Locale.ROOT);
                 Map<?, ?> values = entry.getValue() instanceof Map<?, ?> m ? m : Map.of();
-                int perSend = Math.max(1, (int) number(values.get("players-per-send"), 1));
                 queues.put(server, new QueueSettings(
                     server,
                     text(values.get("display-name"), server),
-                    perSend,
-                    // jamais moins que juste après un redémarrage
-                    Math.max(perSend, (int) number(values.get("calm-players-per-send"), 5)),
-                    Math.max(50L, Math.round(number(values.get("send-interval-seconds"), 5.0) * 1000)),
+                    Math.max(1, (int) number(values.get("entering-at-once"), 10)),
+                    seconds(number(values.get("slow-entry-seconds"), 3), 100),
                     (int) number(values.get("max-players"), -1)));
             }
         }
@@ -96,7 +86,6 @@ public record Settings(
             seconds(r.number("server-status.ping-timeout-seconds"), 250),
             Math.max(1, (int) r.number("server-status.down-after-missed-pings")),
             seconds(r.number("server-status.ready-after-seconds"), 0),
-            seconds(r.number("server-status.calm-after-seconds"), 0),
             seconds(r.number("server-status.restarting-max-seconds"), 0),
             seconds(r.number("server-status.restart-kick-wait-seconds"), 0),
             seconds(r.number("refusals.retry-after-seconds"), 1000),

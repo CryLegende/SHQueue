@@ -87,49 +87,6 @@ class QueueCoreTest {
     }
 
     @Test
-    void sendWindowLimitsEntriesPerInterval() {
-        SendWindow window = new SendWindow();
-        assertTrue(window.tryTake(0, 5000, 2));
-        assertTrue(window.tryTake(100, 5000, 2));
-        assertFalse(window.available(4999, 5000, 2));
-        assertFalse(window.tryTake(4999, 5000, 2));
-        assertTrue(window.available(5000, 5000, 2));
-        assertTrue(window.tryTake(5000, 5000, 2));
-        // envoi qui n'a pas eu lieu : la place revient au suivant dans le même créneau
-        assertTrue(window.tryTake(5100, 5000, 2));
-        assertFalse(window.available(5200, 5000, 2));
-        window.release();
-        assertTrue(window.tryTake(5200, 5000, 2));
-    }
-
-    @Test
-    void calmComesBackSomeTimeAfterAReopening() {
-        ServerHealth health = new ServerHealth();
-        // déjà ouvert quand le proxy démarre : personne n'est espacé
-        health.answered(1_000_000, 320);
-        assertTrue(health.calm(1_000_000, 120_000));
-        health.missed(1_001_000, 1);
-        assertFalse(health.calm(1_001_000, 120_000));
-        // il vient de rouvrir : un à un, jusqu'à deux minutes plus tard
-        assertTrue(health.answered(1_050_000, 320));
-        assertFalse(health.calm(1_050_000, 120_000));
-        assertFalse(health.calm(1_169_999, 120_000));
-        assertTrue(health.calm(1_170_000, 120_000));
-    }
-
-    @Test
-    void sendWindowFollowsAWiderPace() {
-        SendWindow window = new SendWindow();
-        assertTrue(window.tryTake(0, 2000, 1));
-        assertFalse(window.available(500, 2000, 1));
-        // le calme revient pendant l'intervalle : les suivants entrent sans attendre le prochain
-        assertTrue(window.available(500, 2000, 3));
-        assertTrue(window.tryTake(500, 2000, 3));
-        assertTrue(window.tryTake(600, 2000, 3));
-        assertFalse(window.tryTake(700, 2000, 3));
-    }
-
-    @Test
     void oldRefusalsLeaveTheStreak() {
         RefusalStreak streak = new RefusalStreak();
         streak.refused(A, 3, 0, 30_000);
@@ -226,8 +183,8 @@ class QueueCoreTest {
         Settings.QueueSettings opale = settings.queue("OPALE");
         assertEquals("opale", opale.server());
         assertEquals("&6Opale", opale.displayName());
-        assertEquals(1, opale.playersPerSend());
-        assertEquals(5000, opale.sendIntervalMillis());
+        assertEquals(10, opale.enteringAtOnce());
+        assertEquals(3000, opale.slowEntryMillis());
         assertNull(settings.queue("jeu"));
         assertEquals(3, settings.maxRefusals());
         assertTrue(settings.removeReasons().contains("banni"));

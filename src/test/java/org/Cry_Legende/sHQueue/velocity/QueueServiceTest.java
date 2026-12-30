@@ -47,9 +47,14 @@ class QueueServiceTest {
     private final List<String> bars = new CopyOnWriteArrayList<>();
     /** Joueurs envoyés sur opale, dans l'ordre. */
     private final List<String> sent = new CopyOnWriteArrayList<>();
+    /** Leur entrée, terminée par l'essai. */
+    private final Map<String, CompletableFuture<ConnectionRequestBuilder.Result>> entries = new ConcurrentHashMap<>();
     /** Opale répond à la demande d'état. */
     private volatile boolean open = true;
     private QueueService service;
+
+    /** Texte de la barre la plus récente. */
+    private volatile net.kyori.adventure.bossbar.BossBar bar;
 
     @BeforeEach
     void start() {
@@ -61,7 +66,7 @@ class QueueServiceTest {
         ProxyServer proxy = fake(ProxyServer.class, Map.of(
             "getPlayer", args -> args[0] instanceof UUID id ? Optional.ofNullable(online.get(id)) : Optional.empty(),
             "getServer", args -> args[0].equals("opale") ? Optional.of(opale) : Optional.empty()));
-        Settings settings = Settings.of(Map.of("queues", Map.of("opale", Map.of("calm-players-per-send", 3)),
+        Settings settings = Settings.of(Map.of("queues", Map.of("opale", Map.of("display-name", "Opale", "entering-at-once", 3, "slow-entry-seconds", 0.6)),
             "server-status", Map.of("ping-interval-seconds", 0.25, "ready-after-seconds", 0, "down-after-missed-pings", 1),
             "priority", Map.of("database", Map.of("url", ""))), QueueFiles.bundled("config.yml"));
         // pas démarrée ici : opale reste « pas encore interrogé », tout le monde attend
@@ -79,7 +84,10 @@ class QueueServiceTest {
                 read.add(PlainTextComponentSerializer.plainText().serialize((Component) args[0]));
                 return null;
             },
-            "showBossBar", args -> bars.add("montrée"), "hideBossBar", args -> bars.add("retirée")));
+            "showBossBar", args -> {
+                bar = (net.kyori.adventure.bossbar.BossBar) args[0];
+                return bars.add("montrée");
+            }, "hideBossBar", args -> bars.add("retirée")));
     }
 
     /** Un autre joueur, qui demande opale. */
@@ -87,7 +95,9 @@ class QueueServiceTest {
         UUID id = UUID.randomUUID();
         ConnectionRequestBuilder request = fake(ConnectionRequestBuilder.class, Map.of("connect", args -> {
             sent.add(name);
-            return new CompletableFuture<ConnectionRequestBuilder.Result>();
+            CompletableFuture<ConnectionRequestBuilder.Result> entry = new CompletableFuture<>();
+            entries.put(name, entry);
+            return entry;
         }));
         Player player = fake(Player.class, Map.of("getUniqueId", args -> id, "getUsername", args -> name, "isActive", args -> true,
             "createConnectionRequest", args -> request));
@@ -108,12 +118,27 @@ class QueueServiceTest {
         until(() -> service.isOpen("opale"));
         List.of("Alice", "Bob", "Chloe", "David").forEach(this::asks);
         settle();
-        // trois dans l'intervalle ; une foule plus grande attend le suivant
+        // trois à la porte ; le quatrième attend que l'un d'eux soit entré
         assertEquals(List.of("Alice", "Bob", "Chloe"), sent);
+        entries.get("Bob").complete(entered());
+        settle();
+        settle();
+        assertEquals(List.of("Alice", "Bob", "Chloe", "David"), sent);
     }
 
     @Test
-    void afterAReopeningTheyEnterOneByOne() throws Exception {
+    void aSlowGameDoesNotHoldTheDoor() throws Exception {
+        service.start();
+        until(() -> service.isOpen("opale"));
+        List.of("Alice", "Bob", "Chloe", "David").forEach(this::asks);
+        settle();
+        assertEquals(3, sent.size());
+        // aucun des trois n'est entré : passé slow-entry-seconds, David part quand même
+        until(() -> sent.size() == 4);
+    }
+
+    @Test
+    void afterAReopeningTheyEnterTogetherToo() throws Exception {
         service.start();
         until(() -> service.isOpen("opale"));
         open = false;
@@ -122,7 +147,30 @@ class QueueServiceTest {
         until(() -> service.isOpen("opale"));
         List.of("Alice", "Bob", "Chloe").forEach(this::asks);
         settle();
-        assertEquals(List.of("Alice"), sent);
+        assertEquals(List.of("Alice", "Bob", "Chloe"), sent);
+    }
+
+    /** Expulsé pour un redémarrage : il lit quand il y retourne, et sa barre ne parle pas de place dans une file. */
+    @Test
+    void afterARestartKickThePlayerReadsWhenHeGoesBack() throws Exception {
+        service.shutdown();
+        java.nio.file.Files.writeString(folder.resolve("redemarrages.txt"), "opale 36000\n");
+        start();
+        service.start();
+        until(() -> service.isOpen("opale"));
+        Player alice = connection();
+        online.put(ALICE, alice);
+        service.kicked(alice, "opale", Component.text("Redémarrage du SkyBlock"));
+        service.connected(alice, "lobby");
+        settle();
+        assertTrue(read.getLast().contains("retour dans environ 40 s"), read.toString());
+        String text = PlainTextComponentSerializer.plainText().serialize(bar.name());
+        assertTrue(text.matches("Opale redémarre · vous y serez dans 3[67] s"), text);
+        assertTrue(bar.progress() < 0.1f, "la barre se remplit au fil du redémarrage");
+    }
+
+    private static ConnectionRequestBuilder.Result entered() {
+        return fake(ConnectionRequestBuilder.Result.class, Map.of("getStatus", args -> ConnectionRequestBuilder.Status.SUCCESS));
     }
 
     private void settle() throws InterruptedException {

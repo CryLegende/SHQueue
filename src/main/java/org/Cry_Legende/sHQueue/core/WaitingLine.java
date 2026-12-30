@@ -29,6 +29,7 @@ public final class WaitingLine {
         private boolean sending;
         private long sendingSince;
         private boolean sendingNoticeDue = true;
+        private boolean turn;
         private final Countdown countdown = new Countdown();
 
         Entry(UUID id, String name, int priority, long joinedAt) {
@@ -120,6 +121,15 @@ public final class WaitingLine {
             boolean due = sendingNoticeDue;
             sendingNoticeDue = false;
             return due;
+        }
+
+        /** Il doit attendre son tour : d'autres passent avant lui, ou le serveur est plein. */
+        public void waitsForTurn() {
+            turn = true;
+        }
+
+        public boolean waitedForTurn() {
+            return turn;
         }
 
         /** Le refus ne venait pas de lui (le serveur refusait tout le monde) : il ne compte pas. */

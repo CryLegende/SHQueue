@@ -3,14 +3,18 @@
 # Variables : {server} nom affiché du serveur (display-name de config.yml), {position} et {size} place et longueur de
 # la file, {eta} temps estimé, {seconds} secondes, {reason} raison donnée par le serveur, {count} nombre,
 # {name} nom tapé, {player} joueur, {leave-button} bouton pour quitter la file.
-# Barre de boss : {wait} le temps d'attente (eta.time ou eta.soon), vide quand le proxy ne peut pas le savoir.
+# Barre de boss : {wait} le temps d'attente (section eta), vide quand le proxy ne peut pas le savoir ; {place} la place dans la
+# file (bossbar.place), vide quand le joueur n'attend le tour de personne : après un redémarrage, tous rentrent ensemble.
 
 joined: "&7&l« &e&lSH &8&l» &7Vous êtes en file d'attente pour {server}&7 : position &e{position}&7 sur &e{size}&7. {leave-button}"
 already-queued: "&7&l« &e&lSH &8&l» &7Vous êtes déjà en file d'attente pour {server}&7 : position &e{position}&7 sur &e{size}&7. {leave-button}"
-requeued: "&7&l« &e&lSH &8&l» {server} &7redémarre : vous êtes en file d'attente et y retournerez dès sa réouverture."
+# Après une expulsion pour redémarrage. requeued-unknown : durée habituelle du redémarrage inconnue
+requeued: "&7&l« &e&lSH &8&l» {server} &7redémarre, retour dans environ &e{eta}&7.\n&8 • &7Rien à faire, vous reprenez au même endroit."
+requeued-unknown: "&7&l« &e&lSH &8&l» {server} &7redémarre, retour dès sa réouverture.\n&8 • &7Rien à faire, vous reprenez au même endroit."
 left-other: "&7&l« &e&lSH &8&l» &7Vous quittez la file d'attente de {server}&7."
 left: "&7&l« &a&lSH &8&l» &7Vous avez quitté la file d'attente de {server}&7."
 not-queued: "&7&l« &c&lSH &8&l» &7Vous n'êtes dans aucune file d'attente."
+# Pour qui a attendu son tour (d'autres joueurs devant lui, ou serveur plein)
 sending: "&7&l« &a&lSH &8&l» &7C'est votre tour : connexion à {server}&7..."
 refused: "&7&l« &6&lSH &8&l» {server} &7a refusé votre connexion : &6{reason}&7. Les joueurs suivants passent, nouvel essai dans &6{seconds} s&7."
 removed: "&7&l« &c&lSH &8&l» &7Vous quittez la file d'attente de {server}&7 : &c{reason}"
@@ -36,18 +40,21 @@ leave-button:
 
 # Barre de boss des joueurs en file, selon l'état du serveur
 bossbar:
-  online: "&7File d'attente {server} &8· &7position &f{position}&7/&f{size}{wait}"
-  full: "&7File d'attente {server} &8· &6serveur complet &8· &7position &f{position}&7/&f{size}{wait}"
-  starting: "&7File d'attente {server} &8· &6démarrage en cours &8· &7position &f{position}&7/&f{size}{wait}"
-  restarting: "&7File d'attente {server} &8· &credémarrage en cours &8· &7position &f{position}&7/&f{size}{wait}"
-  offline: "&7File d'attente {server} &8· &chors ligne &8· &7position &f{position}&7/&f{size}{wait}"
-  refusing: "&7File d'attente {server} &8· &cn'accepte personne pour le moment &8· &7position &f{position}&7/&f{size}"
-  unknown: "&7File d'attente {server} &8· &7position &f{position}&7/&f{size}"
+  online: "&7File d'attente {server}{place}{wait}"
+  full: "&7File d'attente {server} &8· &6serveur complet{place}{wait}"
+  starting: "{server} &7redémarre{place}{wait}"
+  restarting: "{server} &7redémarre{place}{wait}"
+  offline: "&7File d'attente {server} &8· &chors ligne{place}{wait}"
+  refusing: "&7File d'attente {server} &8· &cn'accepte personne pour le moment{place}"
+  unknown: "&7File d'attente {server}{place}"
+  place: " &8· &7position &f{position}&7/&f{size}"
   sending: "&aConnexion à {server}&a..."
   retry: "&7File d'attente {server} &8· &6refusé, nouvel essai dans &f{seconds} s"
 
-# Temps d'attente. time et soon remplacent {wait} dans la barre ; {eta} est la durée écrite avec les formats suivants
+# Temps d'attente. restart (pendant un redémarrage), time (le reste du temps) et soon remplacent {wait} dans la barre ; {eta} est la
+# durée écrite avec les formats suivants
 eta:
+  restart: " &8· &7vous y serez dans &f{eta}"
   time: " &8· &7environ &f{eta}"
   soon: " &8· &fd'un instant à l'autre"
   seconds: "{seconds} s"

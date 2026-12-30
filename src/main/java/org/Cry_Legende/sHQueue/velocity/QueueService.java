@@ -16,7 +16,6 @@ import org.Cry_Legende.sHQueue.core.Messages;
 import org.Cry_Legende.sHQueue.core.QueueProtocol;
 import org.Cry_Legende.sHQueue.core.RefusalStreak;
 import org.Cry_Legende.sHQueue.core.RestartHistory;
-import org.Cry_Legende.sHQueue.core.SendWindow;
 import org.Cry_Legende.sHQueue.core.ServerHealth;
 import org.Cry_Legende.sHQueue.core.Settings;
 import org.Cry_Legende.sHQueue.core.Status;
@@ -59,6 +58,8 @@ final class QueueService {
     private static final long NOTICE_SPACING_MILLIS = 3000;
     private static final int REASON_MAX_LENGTH = 160;
     private static final int LIST_MAX_NAMES = 30;
+    /** Temps d'entrée d'un joueur tant que le proxy n'en a mesuré aucun. */
+    private static final long FIRST_ENTRY_MILLIS = 2000;
 
     private enum Source {
         COMMAND,
@@ -72,17 +73,43 @@ final class QueueService {
         final String server;
         Settings.QueueSettings settings;
         final WaitingLine waiting = new WaitingLine();
-        final SendWindow window = new SendWindow();
         final ServerHealth health = new ServerHealth();
         final RefusalStreak refusals = new RefusalStreak();
         /** Joueurs envoyés sans passer par la file (personne n'attendait), avec l'heure de l'envoi. */
         final Map<UUID, Long> directSends = new HashMap<>();
         Status lastStatus = Status.UNKNOWN;
         boolean dirty = true;
+        /** Temps que met un joueur à entrer ces derniers temps (ms) : la cadence du serveur, pour ceux qui attendent leur tour. */
+        long entryMillis = FIRST_ENTRY_MILLIS;
 
         Line(Settings.QueueSettings settings) {
             this.server = settings.server();
             this.settings = settings;
+        }
+
+        /** Joueurs à la porte : envoyés et pas encore entrés. Un jeu trop long à charger n'y compte plus. */
+        int entering(long now) {
+            int count = 0;
+            for (WaitingLine.Entry entry : waiting.entries()) {
+                if (entry.sending() && now - entry.sendingSince() < settings.slowEntryMillis()) {
+                    count++;
+                }
+            }
+            for (long at : directSends.values()) {
+                if (now - at < settings.slowEntryMillis()) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        boolean doorFree(long now) {
+            return entering(now) < settings.enteringAtOnce();
+        }
+
+        /** Un joueur est entré, {@code millis} après son envoi. */
+        void entered(long millis) {
+            entryMillis = (entryMillis * 7 + Math.max(50, millis) * 3) / 10;
         }
     }
 
@@ -347,7 +374,10 @@ final class QueueService {
         return max - online - line.waiting.sendingCount() - line.directSends.size();
     }
 
-    /** La file avance : les premiers joueurs disponibles partent, dans la limite de la cadence et des places. */
+    /**
+     * La file avance : les premiers joueurs disponibles partent, dans la limite des places. Quelques-uns seulement sont à la porte au même
+     * moment, et chacun qui entre laisse partir le suivant : la file va au rythme du serveur, vite quand il est libre, moins quand il peine.
+     */
     private void pump(Line line, long now) {
         if (line.waiting.isEmpty() || status(line, now) != Status.ONLINE) {
             return;
@@ -371,7 +401,7 @@ final class QueueService {
                 arrived(line, player);
                 continue;
             }
-            if (!line.window.tryTake(now, line.settings.sendIntervalMillis(), perInterval(line, now))) {
+            if (!line.doorFree(now)) {
                 return;
             }
             send(line, server, entry, player, now);
@@ -383,7 +413,8 @@ final class QueueService {
         entry.startSending(now);
         line.dirty = true;
         ownConnections.put(player.getUniqueId(), line.server);
-        if (entry.takeSendingNotice()) {
+        // après un redémarrage tous rentrent ensemble : la barre suffit, ce n'est le tour de personne
+        if (entry.takeSendingNotice() && entry.waitedForTurn()) {
             message(player, "sending", line);
         }
         UUID id = player.getUniqueId();
@@ -422,15 +453,16 @@ final class QueueService {
             return;
         }
         switch (result.getStatus()) {
-            case SUCCESS, ALREADY_CONNECTED -> arrived(line, player);
-            case CONNECTION_IN_PROGRESS -> {
-                // le joueur change déjà de serveur : sa place dans le créneau revient au suivant
-                line.window.release();
-                entry.sendingAborted(now + 1000);
+            case SUCCESS, ALREADY_CONNECTED -> {
+                line.entered(now - entry.sendingSince());
+                arrived(line, player);
             }
+            // le joueur change déjà de serveur : nouvel essai dans un instant, le suivant prend sa place à la porte
+            case CONNECTION_IN_PROGRESS -> entry.sendingAborted(now + 1000);
             case CONNECTION_CANCELLED -> refused(line, entry, player, messages.get("reasons.cancelled"), now);
             case SERVER_DISCONNECTED -> refused(line, entry, player, reason(result), now);
         }
+        pump(line, now);
     }
 
     /** Le serveur a refusé un joueur de la file. Il laisse passer les suivants et réessaie plus tard. */
@@ -544,7 +576,6 @@ final class QueueService {
             return null;
         }
         if (canEnterNow(line, now)) {
-            line.window.tryTake(now, line.settings.sendIntervalMillis(), perInterval(line, now));
             line.directSends.put(id, now);
             ownConnections.put(id, line.server);
             // après la reprise de l'événement d'origine, qui se termine en « connexion annulée » sans message
@@ -601,7 +632,6 @@ final class QueueService {
                 return;
             }
             if (canEnterNow(line, now)) {
-                line.window.tryTake(now, line.settings.sendIntervalMillis(), perInterval(line, now));
                 sendDirect(line, target, player, now);
                 return;
             }
@@ -612,15 +642,7 @@ final class QueueService {
     private boolean canEnterNow(Line line, long now) {
         return status(line, now) == Status.ONLINE
             && line.waiting.firstEligible(now) == null
-            && line.window.available(now, line.settings.sendIntervalMillis(), perInterval(line, now));
-    }
-
-    /**
-     * Joueurs qui peuvent entrer dans un même intervalle : un à un quand le serveur vient de rouvrir, le temps qu'il finisse de se
-     * charger ; ensuite, deux joueurs qui se connectent en même temps entrent en même temps.
-     */
-    private int perInterval(Line line, long now) {
-        return line.settings.perInterval(line.health.calm(now, settings.calmAfterMillis()));
+            && line.doorFree(now);
     }
 
     private void enqueue(Line line, Player player, long now, Source source) {
@@ -639,7 +661,7 @@ final class QueueService {
         // la file n'attend pas la base : il entre avec le niveau connu, et change de place si la lecture en apporte un autre
         refreshLevel(player, now, false);
         if (source == Source.REQUEUE) {
-            message(player, "requeued", line);
+            sendRequeuedNotice(player, line, now);
         } else {
             sendJoinedNotice(player, line, "joined");
         }
@@ -657,7 +679,7 @@ final class QueueService {
 
     private void onDirectResult(Line line, UUID id, ConnectionRequestBuilder.Result result, Throwable error) {
         ownConnections.remove(id, line.server);
-        line.directSends.remove(id);
+        Long sentAt = line.directSends.remove(id);
         Player player = proxy.getPlayer(id).orElse(null);
         if (player == null || lines.get(line.server) != line) {
             return;
@@ -681,7 +703,13 @@ final class QueueService {
             return;
         }
         switch (result.getStatus()) {
-            case SUCCESS, ALREADY_CONNECTED -> line.refusals.success();
+            case SUCCESS, ALREADY_CONNECTED -> {
+                line.refusals.success();
+                if (sentAt != null) {
+                    line.entered(now - sentAt);
+                }
+                pump(line, now);
+            }
             case CONNECTION_IN_PROGRESS -> {
                 // une autre connexion du joueur est en cours : elle décide
             }
@@ -940,25 +968,50 @@ final class QueueService {
                 continue;
             }
             float progress = 1f - (position - 1f) / Math.max(1, entry.joinPosition());
+            // sa place ne dit quelque chose au joueur que s'il doit attendre son tour : après un redémarrage, tous rentrent ensemble
+            boolean turn = needsTurn(line, status, position);
+            if (turn && status != Status.UNKNOWN) {
+                entry.waitsForTurn();
+            }
+            String place = turn ? messages.get("bossbar.place", "{position}", String.valueOf(position), "{size}", String.valueOf(size)) : "";
             String text;
             BossBar.Color color;
             if (entry.sending()) {
-                text = bar("sending", line, position, size, "", "");
+                text = bar("sending", line, position, size, "", "", "{place}", "");
                 color = sending;
                 progress = 1f;
             } else if (entry.failures() > 0 && entry.retryAt() > now) {
                 entry.countdown().clear();
-                text = bar("retry", line, position, size, "", "", "{seconds}",
+                text = bar("retry", line, position, size, "", "", "{place}", place, "{seconds}",
                     String.valueOf(Math.max(1, (entry.retryAt() - now + 999) / 1000)));
                 color = closed;
             } else {
                 long wait = estimate(line, entry, position, status, now);
-                String eta = wait < 0 ? "" : wait == 0 ? messages.get("eta.soon") : messages.get("eta.time", "{eta}", duration(wait));
-                text = bar(status.key(), line, position, size, eta, wait < 0 ? "" : duration(Math.max(wait, 5000)));
+                String eta = wait < 0 ? "" : wait == 0 ? messages.get("eta.soon")
+                    : messages.get(status == Status.RESTARTING || status == Status.STARTING ? "eta.restart" : "eta.time", "{eta}", duration(wait));
+                text = bar(status.key(), line, position, size, eta, wait < 0 ? "" : duration(Math.max(wait, 5000)), "{place}", place);
+                float restarted = restartProgress(line, status, now);
+                progress = restarted < 0 ? progress : restarted;
                 color = status == Status.ONLINE || status == Status.FULL ? waiting : closed;
             }
             display.update(player, text, color, progress);
         }
+    }
+
+    private static boolean needsTurn(Line line, Status status, int position) {
+        return position > line.settings.enteringAtOnce()
+            || status != Status.RESTARTING && status != Status.STARTING && status != Status.ONLINE;
+    }
+
+    /** La barre se remplit au fil du redémarrage ; -1 : rien à montrer (pas un redémarrage, ou durée habituelle inconnue). */
+    private float restartProgress(Line line, Status status, long now) {
+        if (status == Status.STARTING) {
+            return 1f;
+        }
+        long typical = restarts.typical(line.server);
+        long start = line.health.outageStart();
+        return status != Status.RESTARTING || typical <= 0 || start <= 0 ? -1f
+            : Math.min(1f, (now - start) / (float) (typical + settings.readyAfterMillis()));
     }
 
     /**
@@ -966,10 +1019,9 @@ final class QueueService {
      * de redémarrage encore inconnue, arrêt bien plus long qu'un redémarrage), 0 pour « d'un instant à l'autre ».
      */
     private long estimate(Line line, WaitingLine.Entry entry, int position, Status status, long now) {
-        // serveur fermé : le calme est loin, et la file repartira à la cadence d'un redémarrage
-        int perInterval = perInterval(line, now);
-        long batches = (position + perInterval - 1L) / perInterval;
-        long queue = batches * line.settings.sendIntervalMillis();
+        // les premiers partent ensemble dès l'ouverture ; les autres attendent que des places se libèrent à la porte
+        long turns = (position - 1L) / line.settings.enteringAtOnce();
+        long queue = turns * line.entryMillis;
         boolean down = status == Status.RESTARTING || status == Status.OFFLINE;
         long estimate;
         if (down) {
@@ -1012,9 +1064,10 @@ final class QueueService {
         return messages.get("bossbar." + key, all);
     }
 
-    /** « 45 s », « 1 min 20 s », « 3 min » : arrondi aux 5 secondes supérieures. */
+    /** « 37 s », « 1 min 20 s », « 3 min » : à la seconde sous une minute, puis arrondi aux 5 secondes supérieures. */
     private String duration(long millis) {
-        long seconds = (Math.max(1, millis) + 4999) / 5000 * 5;
+        long step = millis < 60_000 ? 1000 : 5000;
+        long seconds = (Math.max(1, millis) + step - 1) / step * step / 1000;
         String minutes = String.valueOf(seconds / 60);
         String rest = String.valueOf(seconds % 60);
         if (seconds < 60) {
@@ -1040,11 +1093,24 @@ final class QueueService {
     }
 
     private void sendJoinedNotice(Player player, Line line, String key) {
-        int position = line.waiting.position(player.getUniqueId());
-        String text = messages.get(key,
+        sendWithButton(player, messages.get(key,
             "{server}", line.settings.displayName(),
-            "{position}", String.valueOf(position),
-            "{size}", String.valueOf(line.waiting.size()));
+            "{position}", String.valueOf(line.waiting.position(player.getUniqueId())),
+            "{size}", String.valueOf(line.waiting.size())));
+    }
+
+    /** Expulsé pour un redémarrage : quand il y retournera, si le proxy sait combien de temps ça prend d'habitude. */
+    private void sendRequeuedNotice(Player player, Line line, long now) {
+        long typical = restarts.typical(line.server);
+        long start = line.health.outageStart();
+        long left = typical <= 0 || start <= 0 ? -1 : typical + settings.readyAfterMillis() - (now - start);
+        // un nombre rond : ce message reste écrit, la barre donne le temps exact
+        sendWithButton(player, left < 5000
+            ? messages.get("requeued-unknown", "{server}", line.settings.displayName())
+            : messages.get("requeued", "{server}", line.settings.displayName(), "{eta}", duration((left + 4999) / 5000 * 5000)));
+    }
+
+    private void sendWithButton(Player player, String text) {
         if (text.isEmpty()) {
             return;
         }
@@ -1129,7 +1195,7 @@ final class QueueService {
         return false;
     }
 
-    private static boolean matches(String text, List<String> parts) {
+    static boolean matches(String text, List<String> parts) {
         String lower = text.toLowerCase(Locale.ROOT);
         for (String part : parts) {
             if (lower.contains(part)) {
