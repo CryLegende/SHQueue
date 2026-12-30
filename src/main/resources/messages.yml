@@ -8,9 +8,10 @@
 
 joined: "&7&l« &e&lSH &8&l» &7Vous êtes en file d'attente pour {server}&7 : position &e{position}&7 sur &e{size}&7. {leave-button}"
 already-queued: "&7&l« &e&lSH &8&l» &7Vous êtes déjà en file d'attente pour {server}&7 : position &e{position}&7 sur &e{size}&7. {leave-button}"
-# Après une expulsion pour redémarrage. requeued-unknown : durée habituelle du redémarrage inconnue
-requeued: "&7&l« &e&lSH &8&l» {server} &7redémarre, retour dans environ &e{eta}&7.\n&8 • &7Rien à faire, vous reprenez au même endroit."
-requeued-unknown: "&7&l« &e&lSH &8&l» {server} &7redémarre, retour dès sa réouverture.\n&8 • &7Rien à faire, vous reprenez au même endroit."
+# Après une expulsion pour redémarrage, et à qui clique encore pour y aller : la barre dit le reste. Pas de bouton, un clic lui ferait
+# perdre son retour. joined-restarting : un autre joueur demande le serveur pendant qu'il redémarre
+requeued: "&7&l« &e&lSH &8&l» &7Rien à faire, vous reprenez au &emême endroit&7."
+joined-restarting: "&7&l« &e&lSH &8&l» &7Rien à faire, vous y entrez dès sa &eréouverture&7."
 left-other: "&7&l« &e&lSH &8&l» &7Vous quittez la file d'attente de {server}&7."
 left: "&7&l« &a&lSH &8&l» &7Vous avez quitté la file d'attente de {server}&7."
 not-queued: "&7&l« &c&lSH &8&l» &7Vous n'êtes dans aucune file d'attente."
@@ -42,8 +43,8 @@ leave-button:
 bossbar:
   online: "&7File d'attente {server}{place}{wait}"
   full: "&7File d'attente {server} &8· &6serveur complet{place}{wait}"
-  starting: "{server} &7redémarre{place}{wait}"
-  restarting: "{server} &7redémarre{place}{wait}"
+  starting: "{server} &fredémarre{place}{wait}"
+  restarting: "{server} &fredémarre{place}{wait}"
   offline: "&7File d'attente {server} &8· &chors ligne{place}{wait}"
   refusing: "&7File d'attente {server} &8· &cn'accepte personne pour le moment{place}"
   unknown: "&7File d'attente {server}{place}"
@@ -51,10 +52,11 @@ bossbar:
   sending: "&aConnexion à {server}&a..."
   retry: "&7File d'attente {server} &8· &6refusé, nouvel essai dans &f{seconds} s"
 
-# Temps d'attente. restart (pendant un redémarrage), time (le reste du temps) et soon remplacent {wait} dans la barre ; {eta} est la
-# durée écrite avec les formats suivants
+# Temps d'attente. restart (pendant un redémarrage), longer (il dure plus que d'habitude), time (le reste du temps) et soon remplacent
+# {wait} dans la barre ; {eta} est la durée écrite avec les formats suivants
 eta:
-  restart: " &8· &7vous y serez dans &f{eta}"
+  restart: " &8· &fvous y serez dans &e{eta}"
+  longer: " &8· &fplus long que d'habitude"
   time: " &8· &7environ &f{eta}"
   soon: " &8· &fd'un instant à l'autre"
   seconds: "{seconds} s"

@@ -68,6 +68,7 @@ class QueueServiceTest {
             "getServer", args -> args[0].equals("opale") ? Optional.of(opale) : Optional.empty()));
         Settings settings = Settings.of(Map.of("queues", Map.of("opale", Map.of("display-name", "Opale", "entering-at-once", 3, "slow-entry-seconds", 0.6)),
             "server-status", Map.of("ping-interval-seconds", 0.25, "ready-after-seconds", 0, "down-after-missed-pings", 1),
+            "estimate", Map.of("restart-min-seconds", 0, "loading-seconds", 2),
             "priority", Map.of("database", Map.of("url", ""))), QueueFiles.bundled("config.yml"));
         // pas démarrée ici : opale reste « pas encore interrogé », tout le monde attend
         service = new QueueService(proxy, NOPLogger.NOP_LOGGER, folder, settings, new Messages(Map.of(), QueueFiles.bundled("messages.yml")));
@@ -79,7 +80,8 @@ class QueueServiceTest {
     }
 
     private Player connection() {
-        return fake(Player.class, Map.of("getUniqueId", args -> ALICE, "getUsername", args -> "Alice", "isActive", args -> true,
+        ConnectionRequestBuilder request = fake(ConnectionRequestBuilder.class, Map.of("connect", args -> CompletableFuture.completedFuture(entered())));
+        return fake(Player.class, Map.of("getUniqueId", args -> ALICE, "getUsername", args -> "Alice", "isActive", args -> true, "createConnectionRequest", args -> request,
             "sendMessage", args -> {
                 read.add(PlainTextComponentSerializer.plainText().serialize((Component) args[0]));
                 return null;
@@ -163,10 +165,34 @@ class QueueServiceTest {
         service.kicked(alice, "opale", Component.text("Redémarrage du SkyBlock"));
         service.connected(alice, "lobby");
         settle();
-        assertTrue(read.getLast().contains("retour dans environ 40 s"), read.toString());
+        assertTrue(read.getLast().contains("vous reprenez au même endroit"), read.toString());
+        // il clique encore pour y aller : la même phrase, et rien qui le sortirait de la file
+        service.request(alice, "opale", null);
+        settle();
+        assertEquals(2, read.stream().filter(line -> line.contains("vous reprenez au même endroit")).count());
         String text = PlainTextComponentSerializer.plainText().serialize(bar.name());
-        assertTrue(text.matches("Opale redémarre · vous y serez dans 3[67] s"), text);
+        assertTrue(text.matches("Opale redémarre · vous y serez dans 3[56] s"), text);
         assertTrue(bar.progress() < 0.1f, "la barre se remplit au fil du redémarrage");
+    }
+
+    /** Le temps montré au redémarrage suivant va jusqu'au retour en jeu : réouverture, entrée, chargement du terrain. */
+    @Test
+    void theProxyLearnsWhenPlayersAreReallyBack() throws Exception {
+        service.start();
+        until(() -> service.isOpen("opale"));
+        Player alice = connection();
+        online.put(ALICE, alice);
+        service.kicked(alice, "opale", Component.text("Redémarrage"));
+        service.connected(alice, "lobby");
+        open = false;
+        until(() -> !service.isOpen("opale"));
+        Thread.sleep(1200); // le temps que le proxy voie qu'il ne répond plus
+        open = true;
+        Path history = folder.resolve("redemarrages.txt");
+        until(() -> java.nio.file.Files.exists(history));
+        settle();
+        long learned = Long.parseLong(java.nio.file.Files.readString(history).trim().split(" ")[1]);
+        assertTrue(learned >= 3200 && learned < 7000, "deux secondes de chargement après son entrée : " + learned);
     }
 
     private static ConnectionRequestBuilder.Result entered() {

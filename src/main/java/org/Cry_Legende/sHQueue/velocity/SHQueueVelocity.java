@@ -52,7 +52,7 @@ import java.util.Map;
 )
 public final class SHQueueVelocity {
 
-    static final String VERSION = "1.6.0";
+    static final String VERSION = "1.6.1";
 
     private static final String ADMIN_PERMISSION = "shqueue.admin";
     private static final List<String> ADMIN_SUBCOMMANDS = List.of("reload", "list", "send");

@@ -60,6 +60,12 @@ final class QueueService {
     private static final int LIST_MAX_NAMES = 30;
     /** Temps d'entrée d'un joueur tant que le proxy n'en a mesuré aucun. */
     private static final long FIRST_ENTRY_MILLIS = 2000;
+    /** Après une réouverture, temps laissé à la moitié des joueurs pour être de retour : au-delà, la durée est estimée. */
+    private static final long LEARNING_MILLIS = 60_000;
+    /** Un redémarrage plus long que d'habitude de tant de ms le dit, au lieu de promettre « d'un instant à l'autre ». */
+    private static final long LONGER_MILLIS = 15_000;
+    private static final long UNKNOWN = -1;
+    private static final long LONGER = -2;
 
     private enum Source {
         COMMAND,
@@ -81,6 +87,13 @@ final class QueueService {
         boolean dirty = true;
         /** Temps que met un joueur à entrer ces derniers temps (ms) : la cadence du serveur, pour ceux qui attendent leur tour. */
         long entryMillis = FIRST_ENTRY_MILLIS;
+        /** Début de la dernière coupure vue en entier, et réouverture qui l'a finie. */
+        long outageStart;
+        long reopenedAt;
+        /** Joueurs attendus et revenus depuis cette réouverture ; on n'apprend plus quand {@code learning} est faux. */
+        int expected;
+        int back;
+        boolean learning;
 
         Line(Settings.QueueSettings settings) {
             this.server = settings.server();
@@ -268,6 +281,9 @@ final class QueueService {
                 }
                 expireStuckSends(line, now);
                 pump(line, now);
+                if (line.learning && now - line.reopenedAt > LEARNING_MILLIS) {
+                    learned(line, line.reopenedAt + settings.readyAfterMillis() + line.entryMillis);
+                }
                 Status status = status(line, now);
                 if (status != line.lastStatus) {
                     line.lastStatus = status;
@@ -313,7 +329,7 @@ final class QueueService {
                 logger.info("{} répond de nouveau : la file repart dans {} s ({} joueur(s) en attente).", line.server,
                     settings.readyAfterMillis() / 1000, line.waiting.size());
                 line.dirty = true;
-                remember(line);
+                learn(line, now);
             }
         } else if (line.health.missed(now, settings.downAfterMissedPings())) {
             logger.info("{} ne répond plus : les joueurs attendent sa réouverture ({} en file).", line.server, line.waiting.size());
@@ -321,14 +337,33 @@ final class QueueService {
         }
     }
 
-    /** Un redémarrage vient de finir : sa durée sert aux prochaines estimations. */
-    private void remember(Line line) {
+    /**
+     * Un redémarrage vient de finir. Ce qui compte pour un joueur est l'instant où il rejoue, pas celui où le serveur répond : la durée se
+     * mesure quand la moitié de ceux qui attendaient sont entrés.
+     */
+    private void learn(Line line, long now) {
         long outage = line.health.lastOutage();
-        if (!restarts.record(line.server, outage, settings.restartMinMillis(), settings.restartMaxMillis(),
-            settings.restartsKept())) {
+        line.learning = outage > 0;
+        if (!line.learning) {
             return;
         }
-        logger.info("{} a redémarré en {} s (durée habituelle : {} s).", line.server, outage / 1000,
+        line.outageStart = now - outage;
+        line.reopenedAt = now;
+        line.expected = line.waiting.size();
+        line.back = 0;
+        if (line.expected == 0) {
+            learned(line, now + settings.readyAfterMillis() + line.entryMillis);
+        }
+    }
+
+    private void learned(Line line, long backAt) {
+        line.learning = false;
+        if (!restarts.record(line.server, backAt - line.outageStart + settings.loadingMillis(), settings.restartMinMillis(),
+            settings.restartMaxMillis(), settings.restartsKept())) {
+            return;
+        }
+        logger.info("{} : rouvert en {} s, joueurs de retour en jeu {} s après leur départ (d'habitude {} s).", line.server,
+            (line.reopenedAt - line.outageStart) / 1000, (backAt - line.outageStart + settings.loadingMillis()) / 1000,
             restarts.typical(line.server) / 1000);
         try {
             restarts.save();
@@ -455,6 +490,9 @@ final class QueueService {
         switch (result.getStatus()) {
             case SUCCESS, ALREADY_CONNECTED -> {
                 line.entered(now - entry.sendingSince());
+                if (line.learning && ++line.back * 2 >= line.expected) {
+                    learned(line, now);
+                }
                 arrived(line, player);
             }
             // le joueur change déjà de serveur : nouvel essai dans un instant, le suivant prend sa place à la porte
@@ -661,7 +699,9 @@ final class QueueService {
         // la file n'attend pas la base : il entre avec le niveau connu, et change de place si la lecture en apporte un autre
         refreshLevel(player, now, false);
         if (source == Source.REQUEUE) {
-            sendRequeuedNotice(player, line, now);
+            message(player, "requeued", line);
+        } else if (restarting(line, now)) {
+            message(player, "joined-restarting", line);
         } else {
             sendJoinedNotice(player, line, "joined");
         }
@@ -987,7 +1027,7 @@ final class QueueService {
                 color = closed;
             } else {
                 long wait = estimate(line, entry, position, status, now);
-                String eta = wait < 0 ? "" : wait == 0 ? messages.get("eta.soon")
+                String eta = wait == UNKNOWN ? "" : wait == LONGER ? messages.get("eta.longer") : wait == 0 ? messages.get("eta.soon")
                     : messages.get(status == Status.RESTARTING || status == Status.STARTING ? "eta.restart" : "eta.time", "{eta}", duration(wait));
                 text = bar(status.key(), line, position, size, eta, wait < 0 ? "" : duration(Math.max(wait, 5000)), "{place}", place);
                 float restarted = restartProgress(line, status, now);
@@ -1005,49 +1045,50 @@ final class QueueService {
 
     /** La barre se remplit au fil du redémarrage ; -1 : rien à montrer (pas un redémarrage, ou durée habituelle inconnue). */
     private float restartProgress(Line line, Status status, long now) {
-        if (status == Status.STARTING) {
-            return 1f;
-        }
         long typical = restarts.typical(line.server);
-        long start = line.health.outageStart();
-        return status != Status.RESTARTING || typical <= 0 || start <= 0 ? -1f
-            : Math.min(1f, (now - start) / (float) (typical + settings.readyAfterMillis()));
+        long start = status == Status.STARTING ? line.outageStart : line.health.outageStart();
+        return status != Status.RESTARTING && status != Status.STARTING || typical <= 0 || start <= 0 ? -1f
+            : Math.min(1f, (now - start) / (float) typical);
+    }
+
+    private boolean restarting(Line line, long now) {
+        Status status = status(line, now);
+        return status == Status.RESTARTING || status == Status.STARTING;
     }
 
     /**
-     * Attente montrée au joueur (ms) : -1 si le proxy ne peut pas la savoir (serveur qui refuse tout le monde, durée
-     * de redémarrage encore inconnue, arrêt bien plus long qu'un redémarrage), 0 pour « d'un instant à l'autre ».
+     * Attente montrée au joueur (ms), jusqu'à ce qu'il rejoue : UNKNOWN si le proxy ne peut pas la savoir (serveur qui refuse tout le monde,
+     * durée de redémarrage encore inconnue, arrêt bien plus long qu'un redémarrage), LONGER si le redémarrage dure plus que d'habitude, 0 pour
+     * « d'un instant à l'autre ».
      */
     private long estimate(Line line, WaitingLine.Entry entry, int position, Status status, long now) {
         // les premiers partent ensemble dès l'ouverture ; les autres attendent que des places se libèrent à la porte
         long turns = (position - 1L) / line.settings.enteringAtOnce();
         long queue = turns * line.entryMillis;
-        boolean down = status == Status.RESTARTING || status == Status.OFFLINE;
+        boolean restart = status == Status.RESTARTING || status == Status.STARTING;
+        boolean down = restart || status == Status.OFFLINE;
         long estimate;
         if (down) {
             long typical = restarts.typical(line.server);
-            long start = line.health.outageStart();
-            long left = typical < 0 || start <= 0 ? -1 : typical - (now - start);
+            long start = status == Status.STARTING ? line.outageStart : line.health.outageStart();
+            long left = typical - (now - start);
             if (typical < 0 || start <= 0 || status == Status.OFFLINE && left <= 0) {
                 entry.countdown().clear();
-                return -1;
+                return UNKNOWN;
             }
-            if (left > 0) {
-                estimate = left + settings.readyAfterMillis() + queue;
-            } else {
-                // plus long que d'habitude : seule la part de la file reste connue
-                estimate = queue <= settings.soonUnderMillis() ? 0 : queue;
+            if (left < -LONGER_MILLIS && status == Status.RESTARTING) {
+                entry.countdown().clear();
+                return LONGER;
             }
-        } else if (status == Status.STARTING) {
-            estimate = line.health.answeringSince() + settings.readyAfterMillis() - now + queue;
+            estimate = Math.max(0, left) + queue;
         } else if (status == Status.ONLINE || status == Status.FULL) {
-            estimate = queue;
+            estimate = queue + settings.loadingMillis();
         } else {
             entry.countdown().clear();
-            return -1;
+            return UNKNOWN;
         }
         long shown = entry.countdown().update(now, estimate, position, down, status == Status.FULL);
-        return shown <= 5000 ? 0 : shown;
+        return shown < (down ? 1000 : 5001) ? 0 : shown;
     }
 
     private String bar(String key, Line line, int position, int size, String wait, String eta, String... extra) {
@@ -1088,8 +1129,13 @@ final class QueueService {
         }
     }
 
+    /** Pendant un redémarrage, pas de bouton pour quitter la file : un clic au lobby lui ferait perdre son retour. */
     private void sendQueuedNotice(Player player, Line line) {
-        sendJoinedNotice(player, line, "already-queued");
+        if (restarting(line, System.currentTimeMillis())) {
+            message(player, "requeued", line);
+        } else {
+            sendJoinedNotice(player, line, "already-queued");
+        }
     }
 
     private void sendJoinedNotice(Player player, Line line, String key) {
@@ -1097,17 +1143,6 @@ final class QueueService {
             "{server}", line.settings.displayName(),
             "{position}", String.valueOf(line.waiting.position(player.getUniqueId())),
             "{size}", String.valueOf(line.waiting.size())));
-    }
-
-    /** Expulsé pour un redémarrage : quand il y retournera, si le proxy sait combien de temps ça prend d'habitude. */
-    private void sendRequeuedNotice(Player player, Line line, long now) {
-        long typical = restarts.typical(line.server);
-        long start = line.health.outageStart();
-        long left = typical <= 0 || start <= 0 ? -1 : typical + settings.readyAfterMillis() - (now - start);
-        // un nombre rond : ce message reste écrit, la barre donne le temps exact
-        sendWithButton(player, left < 5000
-            ? messages.get("requeued-unknown", "{server}", line.settings.displayName())
-            : messages.get("requeued", "{server}", line.settings.displayName(), "{eta}", duration((left + 4999) / 5000 * 5000)));
     }
 
     private void sendWithButton(Player player, String text) {

@@ -38,7 +38,7 @@ public record Settings(
     int restartsKept,
     long restartMinMillis,
     long restartMaxMillis,
-    long soonUnderMillis,
+    long loadingMillis,
     boolean bossbarEnabled,
     String bossbarColorWaiting,
     String bossbarColorClosed,
@@ -66,7 +66,7 @@ public record Settings(
                 queues.put(server, new QueueSettings(
                     server,
                     text(values.get("display-name"), server),
-                    Math.max(1, (int) number(values.get("entering-at-once"), 10)),
+                    Math.max(1, (int) number(values.get("entering-at-once"), 15)),
                     seconds(number(values.get("slow-entry-seconds"), 3), 100),
                     (int) number(values.get("max-players"), -1)));
             }
@@ -105,7 +105,7 @@ public record Settings(
             Math.max(1, (int) r.number("estimate.restarts-kept")),
             seconds(r.number("estimate.restart-min-seconds"), 0),
             seconds(r.number("estimate.restart-max-seconds"), 0),
-            seconds(r.number("estimate.soon-under-seconds"), 0),
+            seconds(r.number("estimate.loading-seconds"), 0),
             r.bool("bossbar.enabled"),
             r.text("bossbar.color-waiting"),
             r.text("bossbar.color-closed"),

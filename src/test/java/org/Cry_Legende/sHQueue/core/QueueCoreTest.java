@@ -183,7 +183,7 @@ class QueueCoreTest {
         Settings.QueueSettings opale = settings.queue("OPALE");
         assertEquals("opale", opale.server());
         assertEquals("&6Opale", opale.displayName());
-        assertEquals(10, opale.enteringAtOnce());
+        assertEquals(15, opale.enteringAtOnce());
         assertEquals(3000, opale.slowEntryMillis());
         assertNull(settings.queue("jeu"));
         assertEquals(3, settings.maxRefusals());
