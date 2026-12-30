@@ -103,6 +103,33 @@ class QueueCoreTest {
     }
 
     @Test
+    void calmComesBackSomeTimeAfterAReopening() {
+        ServerHealth health = new ServerHealth();
+        // déjà ouvert quand le proxy démarre : personne n'est espacé
+        health.answered(1_000_000, 320);
+        assertTrue(health.calm(1_000_000, 120_000));
+        health.missed(1_001_000, 1);
+        assertFalse(health.calm(1_001_000, 120_000));
+        // il vient de rouvrir : un à un, jusqu'à deux minutes plus tard
+        assertTrue(health.answered(1_050_000, 320));
+        assertFalse(health.calm(1_050_000, 120_000));
+        assertFalse(health.calm(1_169_999, 120_000));
+        assertTrue(health.calm(1_170_000, 120_000));
+    }
+
+    @Test
+    void sendWindowFollowsAWiderPace() {
+        SendWindow window = new SendWindow();
+        assertTrue(window.tryTake(0, 2000, 1));
+        assertFalse(window.available(500, 2000, 1));
+        // le calme revient pendant l'intervalle : les suivants entrent sans attendre le prochain
+        assertTrue(window.available(500, 2000, 3));
+        assertTrue(window.tryTake(500, 2000, 3));
+        assertTrue(window.tryTake(600, 2000, 3));
+        assertFalse(window.tryTake(700, 2000, 3));
+    }
+
+    @Test
     void oldRefusalsLeaveTheStreak() {
         RefusalStreak streak = new RefusalStreak();
         streak.refused(A, 3, 0, 30_000);

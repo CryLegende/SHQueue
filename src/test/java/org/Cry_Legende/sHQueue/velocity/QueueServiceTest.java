@@ -1,9 +1,11 @@
 package org.Cry_Legende.sHQueue.velocity;
 
+import com.velocitypowered.api.proxy.ConnectionRequestBuilder;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import com.velocitypowered.api.proxy.server.ServerInfo;
+import com.velocitypowered.api.proxy.server.ServerPing;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.Cry_Legende.sHQueue.core.Messages;
@@ -22,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -42,18 +45,26 @@ class QueueServiceTest {
     private final Map<UUID, Player> online = new ConcurrentHashMap<>();
     private final List<String> read = new CopyOnWriteArrayList<>();
     private final List<String> bars = new CopyOnWriteArrayList<>();
+    /** Joueurs envoyés sur opale, dans l'ordre. */
+    private final List<String> sent = new CopyOnWriteArrayList<>();
+    /** Opale répond à la demande d'état. */
+    private volatile boolean open = true;
     private QueueService service;
 
     @BeforeEach
     void start() {
-        RegisteredServer opale = fake(RegisteredServer.class, Map.of("getServerInfo",
-            args -> new ServerInfo("opale", new InetSocketAddress("127.0.0.1", 1))));
+        RegisteredServer opale = fake(RegisteredServer.class, Map.of(
+            "getServerInfo", args -> new ServerInfo("opale", new InetSocketAddress("127.0.0.1", 1)),
+            "ping", args -> open ? CompletableFuture.completedFuture(ServerPing.builder().version(new ServerPing.Version(1, "x"))
+                .description(Component.empty()).maximumPlayers(320).onlinePlayers(0).build())
+                : CompletableFuture.failedFuture(new java.net.ConnectException())));
         ProxyServer proxy = fake(ProxyServer.class, Map.of(
             "getPlayer", args -> args[0] instanceof UUID id ? Optional.ofNullable(online.get(id)) : Optional.empty(),
             "getServer", args -> args[0].equals("opale") ? Optional.of(opale) : Optional.empty()));
-        Settings settings = Settings.of(Map.of("queues", Map.of("opale", Map.of()),
+        Settings settings = Settings.of(Map.of("queues", Map.of("opale", Map.of("calm-players-per-send", 3)),
+            "server-status", Map.of("ping-interval-seconds", 0.25, "ready-after-seconds", 0, "down-after-missed-pings", 1),
             "priority", Map.of("database", Map.of("url", ""))), QueueFiles.bundled("config.yml"));
-        // jamais démarrée : opale reste « pas encore interrogé », tout le monde attend
+        // pas démarrée ici : opale reste « pas encore interrogé », tout le monde attend
         service = new QueueService(proxy, NOPLogger.NOP_LOGGER, folder, settings, new Messages(Map.of(), QueueFiles.bundled("messages.yml")));
     }
 
@@ -69,6 +80,49 @@ class QueueServiceTest {
                 return null;
             },
             "showBossBar", args -> bars.add("montrée"), "hideBossBar", args -> bars.add("retirée")));
+    }
+
+    /** Un autre joueur, qui demande opale. */
+    private void asks(String name) {
+        UUID id = UUID.randomUUID();
+        ConnectionRequestBuilder request = fake(ConnectionRequestBuilder.class, Map.of("connect", args -> {
+            sent.add(name);
+            return new CompletableFuture<ConnectionRequestBuilder.Result>();
+        }));
+        Player player = fake(Player.class, Map.of("getUniqueId", args -> id, "getUsername", args -> name, "isActive", args -> true,
+            "createConnectionRequest", args -> request));
+        online.put(id, player);
+        service.request(player, "opale", null);
+    }
+
+    private void until(java.util.function.BooleanSupplier done) throws InterruptedException {
+        for (long end = System.currentTimeMillis() + 5000; !done.getAsBoolean() && System.currentTimeMillis() < end; ) {
+            Thread.sleep(10);
+        }
+        assertTrue(done.getAsBoolean());
+    }
+
+    @Test
+    void playersWhoArriveTogetherEnterTogether() throws Exception {
+        service.start();
+        until(() -> service.isOpen("opale"));
+        List.of("Alice", "Bob", "Chloe", "David").forEach(this::asks);
+        settle();
+        // trois dans l'intervalle ; une foule plus grande attend le suivant
+        assertEquals(List.of("Alice", "Bob", "Chloe"), sent);
+    }
+
+    @Test
+    void afterAReopeningTheyEnterOneByOne() throws Exception {
+        service.start();
+        until(() -> service.isOpen("opale"));
+        open = false;
+        until(() -> !service.isOpen("opale"));
+        open = true;
+        until(() -> service.isOpen("opale"));
+        List.of("Alice", "Bob", "Chloe").forEach(this::asks);
+        settle();
+        assertEquals(List.of("Alice"), sent);
     }
 
     private void settle() throws InterruptedException {

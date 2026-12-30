@@ -115,6 +115,11 @@ public final class ServerHealth {
         return answeringSince;
     }
 
+    /** Ouvert depuis au moins {@code after} ms, ou déjà ouvert quand le proxy a démarré : le redémarrage est loin. */
+    public boolean calm(long now, long after) {
+        return answering && now - answeringSince >= after;
+    }
+
     public long downSince() {
         return downSince;
     }

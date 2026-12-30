@@ -3,6 +3,7 @@ package org.Cry_Legende.sHQueue.core;
 /**
  * Cadence des entrées sur un serveur : au plus {@code perWindow} joueurs par intervalle, qu'ils sortent de la file ou
  * qu'ils entrent tout de suite parce que personne n'attendait. L'intervalle démarre au premier joueur envoyé.
+ * {@code perWindow} est petit après un redémarrage et large le reste du temps : il change d'un appel à l'autre.
  */
 public final class SendWindow {
 

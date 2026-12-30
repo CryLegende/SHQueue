@@ -176,6 +176,13 @@ final class QueueService {
         return server != null && queueServers.contains(server.toLowerCase(Locale.ROOT));
     }
 
+    /** Le serveur peut recevoir des joueurs maintenant (essais). */
+    boolean isOpen(String server) {
+        java.util.concurrent.CompletableFuture<Boolean> answer = new java.util.concurrent.CompletableFuture<>();
+        run(() -> answer.complete(status(lines.get(server), System.currentTimeMillis()) == Status.ONLINE));
+        return answer.join();
+    }
+
     boolean isOwnConnection(UUID player, String server) {
         return server != null && server.equalsIgnoreCase(ownConnections.get(player));
     }
@@ -364,7 +371,7 @@ final class QueueService {
                 arrived(line, player);
                 continue;
             }
-            if (!line.window.tryTake(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend())) {
+            if (!line.window.tryTake(now, line.settings.sendIntervalMillis(), perInterval(line, now))) {
                 return;
             }
             send(line, server, entry, player, now);
@@ -537,7 +544,7 @@ final class QueueService {
             return null;
         }
         if (canEnterNow(line, now)) {
-            line.window.tryTake(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend());
+            line.window.tryTake(now, line.settings.sendIntervalMillis(), perInterval(line, now));
             line.directSends.put(id, now);
             ownConnections.put(id, line.server);
             // après la reprise de l'événement d'origine, qui se termine en « connexion annulée » sans message
@@ -594,7 +601,7 @@ final class QueueService {
                 return;
             }
             if (canEnterNow(line, now)) {
-                line.window.tryTake(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend());
+                line.window.tryTake(now, line.settings.sendIntervalMillis(), perInterval(line, now));
                 sendDirect(line, target, player, now);
                 return;
             }
@@ -605,7 +612,15 @@ final class QueueService {
     private boolean canEnterNow(Line line, long now) {
         return status(line, now) == Status.ONLINE
             && line.waiting.firstEligible(now) == null
-            && line.window.available(now, line.settings.sendIntervalMillis(), line.settings.playersPerSend());
+            && line.window.available(now, line.settings.sendIntervalMillis(), perInterval(line, now));
+    }
+
+    /**
+     * Joueurs qui peuvent entrer dans un même intervalle : un à un quand le serveur vient de rouvrir, le temps qu'il finisse de se
+     * charger ; ensuite, deux joueurs qui se connectent en même temps entrent en même temps.
+     */
+    private int perInterval(Line line, long now) {
+        return line.settings.perInterval(line.health.calm(now, settings.calmAfterMillis()));
     }
 
     private void enqueue(Line line, Player player, long now, Source source) {
@@ -951,7 +966,9 @@ final class QueueService {
      * de redémarrage encore inconnue, arrêt bien plus long qu'un redémarrage), 0 pour « d'un instant à l'autre ».
      */
     private long estimate(Line line, WaitingLine.Entry entry, int position, Status status, long now) {
-        long batches = (position + line.settings.playersPerSend() - 1L) / line.settings.playersPerSend();
+        // serveur fermé : le calme est loin, et la file repartira à la cadence d'un redémarrage
+        int perInterval = perInterval(line, now);
+        long batches = (position + perInterval - 1L) / perInterval;
         long queue = batches * line.settings.sendIntervalMillis();
         boolean down = status == Status.RESTARTING || status == Status.OFFLINE;
         long estimate;

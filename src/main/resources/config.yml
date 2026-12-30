@@ -8,9 +8,11 @@
 #   - Un serveur listé dans « queues » a une file. Toute connexion vers lui y passe, d'où qu'elle vienne (/joinq,
 #     raccourci, menu, PNJ, /server, autre plugin) : le joueur entre tout de suite si personne n'attend et que le
 #     serveur peut le recevoir, sinon il entre en file et attend son tour là où il est.
-#   - La file avance de « players-per-send » joueurs toutes les « send-interval-seconds » secondes, la priorité la plus
-#     haute devant, l'ordre d'arrivée entre priorités égales. La priorité d'un joueur est son niveau du réseau, lu par le
-#     proxy dans la base (section « priority »), sans aucune permission.
+#   - Après une réouverture, la file avance de « players-per-send » joueurs toutes les « send-interval-seconds » secondes. Le
+#     reste du temps, « calm-players-per-send » joueurs peuvent entrer dans cet intervalle : deux joueurs qui se connectent
+#     en même temps entrent en même temps.
+#   - La priorité la plus haute passe devant, puis l'ordre d'arrivée. La priorité d'un joueur est son niveau du réseau, lu
+#     par le proxy dans la base (section « priority »), sans aucune permission.
 #   - Serveur fermé, en cours de démarrage ou plein : la file attend. Après sa réouverture, elle repart au bout de
 #     « ready-after-seconds ».
 #   - Un joueur refusé par le serveur ne bloque personne : les suivants passent, il réessaie plus tard et sort de la
@@ -50,9 +52,13 @@ queues:
   jeu:
     # Nom montré aux joueurs
     display-name: "&6Jeu"
-    # Joueurs envoyés à chaque fois, et les secondes entre deux envois
+    # Quand le serveur vient de rouvrir : joueurs envoyés à chaque fois, et les secondes entre deux envois. Il finit de se
+    # charger, les joueurs entrent un à un
     players-per-send: 1
     send-interval-seconds: 5.0
+    # Le reste du temps (voir calm-after-seconds) : joueurs qui peuvent entrer dans ce même intervalle. Personne n'attend, sauf
+    # si une foule arrive d'un coup
+    calm-players-per-send: 5
     # Places du serveur ; -1 : son max-players
     max-players: -1
 
@@ -72,6 +78,8 @@ server-status:
   down-after-missed-pings: 3
   # Secondes entre la réouverture d'un serveur et le premier joueur envoyé : il finit de démarrer
   ready-after-seconds: 8
+  # Secondes après la réouverture avant de laisser entrer les joueurs sans les espacer (calm-players-per-send)
+  calm-after-seconds: 120
   # Serveur fermé depuis moins longtemps (secondes) : affiché « redémarre » ; au-delà : « hors ligne »
   restarting-max-seconds: 180
   # Un serveur à file qui expulse ses joueurs pour un redémarrage (raisons de « requeue-on-kick ») est tenu pour fermé
