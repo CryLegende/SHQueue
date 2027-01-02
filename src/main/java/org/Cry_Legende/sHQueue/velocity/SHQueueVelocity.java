@@ -52,7 +52,7 @@ import java.util.Map;
 )
 public final class SHQueueVelocity {
 
-    static final String VERSION = "1.6.1";
+    static final String VERSION = "1.7.0";
 
     private static final String ADMIN_PERMISSION = "shqueue.admin";
     private static final List<String> ADMIN_SUBCOMMANDS = List.of("reload", "list", "send");
@@ -134,8 +134,7 @@ public final class SHQueueVelocity {
             return null;
         }
         String name = target.getServerInfo().getName();
-        if (!service.isQueueServer(name) || service.isOwnConnection(event.getPlayer().getUniqueId(), name)
-            || event.getPlayer().getCurrentServer().isEmpty()) {
+        if (!service.isQueueServer(name) || service.isOwnConnection(event.getPlayer().getUniqueId(), name)) {
             return null;
         }
         return EventTask.withContinuation(continuation -> service.decideThenResume(event, continuation::resume));

@@ -52,12 +52,14 @@ class QueueServiceTest {
     /** Opale répond à la demande d'état. */
     private volatile boolean open = true;
     private QueueService service;
+    private RegisteredServer opale;
 
     /** Texte de la barre la plus récente. */
     private volatile net.kyori.adventure.bossbar.BossBar bar;
 
     @BeforeEach
     void start() {
+        RegisteredServer lobby = fake(RegisteredServer.class, Map.of("getServerInfo", args -> new ServerInfo("lobby", new InetSocketAddress("127.0.0.1", 2))));
         RegisteredServer opale = fake(RegisteredServer.class, Map.of(
             "getServerInfo", args -> new ServerInfo("opale", new InetSocketAddress("127.0.0.1", 1)),
             "ping", args -> open ? CompletableFuture.completedFuture(ServerPing.builder().version(new ServerPing.Version(1, "x"))
@@ -65,7 +67,9 @@ class QueueServiceTest {
                 : CompletableFuture.failedFuture(new java.net.ConnectException())));
         ProxyServer proxy = fake(ProxyServer.class, Map.of(
             "getPlayer", args -> args[0] instanceof UUID id ? Optional.ofNullable(online.get(id)) : Optional.empty(),
-            "getServer", args -> args[0].equals("opale") ? Optional.of(opale) : Optional.empty()));
+            "getConfiguration", args -> fake(com.velocitypowered.api.proxy.config.ProxyConfig.class, Map.of("getAttemptConnectionOrder", a -> List.of("opale", "lobby"))),
+            "getServer", args -> args[0].equals("opale") ? Optional.of(opale) : args[0].equals("lobby") ? Optional.of(lobby) : Optional.empty()));
+        this.opale = opale;
         Settings settings = Settings.of(Map.of("queues", Map.of("opale", Map.of("display-name", "Opale", "entering-at-once", 3, "slow-entry-seconds", 0.6)),
             "server-status", Map.of("ping-interval-seconds", 0.25, "ready-after-seconds", 0, "down-after-missed-pings", 1),
             "estimate", Map.of("restart-min-seconds", 0, "loading-seconds", 2),
@@ -112,6 +116,48 @@ class QueueServiceTest {
             Thread.sleep(10);
         }
         assertTrue(done.getAsBoolean());
+    }
+
+    /** Un joueur qui vient de se connecter au réseau et qu'un plugin envoie droit sur opale : où entre-t-il ? */
+    private String firstServer(Player player) throws Exception {
+        var event = new com.velocitypowered.api.event.player.ServerPreConnectEvent(player, opale, null);
+        CountDownLatch resumed = new CountDownLatch(1);
+        service.decideThenResume(event, resumed::countDown);
+        assertTrue(resumed.await(5, TimeUnit.SECONDS));
+        return event.getResult().getServer().orElseThrow().getServerInfo().getName();
+    }
+
+    private Player newcomer() {
+        return fake(Player.class, Map.of("getUniqueId", args -> ALICE, "getUsername", args -> "Alice", "isActive", args -> true,
+            "getCurrentServer", args -> Optional.empty(), "sendMessage", args -> {
+                read.add(PlainTextComponentSerializer.plainText().serialize((Component) args[0]));
+                return null;
+            }));
+    }
+
+    @Test
+    void aFirstArrivalGoesStraightInWhenTheServerIsOpenOrNotAskedYet() throws Exception {
+        Player alice = newcomer();
+        online.put(ALICE, alice);
+        assertEquals("opale", firstServer(alice));
+        service.start();
+        until(() -> service.isOpen("opale"));
+        assertEquals("opale", firstServer(alice));
+    }
+
+    @Test
+    void aFirstArrivalWaitsElsewhereAndInTheQueueWhenTheServerIsClosed() throws Exception {
+        service.start();
+        until(() -> service.isOpen("opale"));
+        open = false;
+        until(() -> !service.isOpen("opale"));
+        Player alice = newcomer();
+        online.put(ALICE, alice);
+        assertEquals("lobby", firstServer(alice));
+        service.connected(alice, "lobby");
+        settle();
+        // en file, et prévenue une seule fois
+        assertEquals(1, read.size(), read::toString);
     }
 
     @Test

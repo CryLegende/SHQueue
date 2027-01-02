@@ -126,7 +126,8 @@ final class QueueService {
         }
     }
 
-    private record Requeue(String server, long at) {
+    /** Joueur à mettre en file dès son arrivée ailleurs : expulsé pour un redémarrage, ou venu se connecter quand le serveur ne pouvait pas le recevoir. */
+    private record Requeue(String server, long at, Source source) {
     }
 
     /** Niveau lu dans la base, avec l'heure de la lecture. */
@@ -601,12 +602,20 @@ final class QueueService {
         if (line == null || isOwnConnection(player.getUniqueId(), line.server)) {
             return null;
         }
-        // première connexion au réseau : jamais retenue (le joueur n'aurait nulle part où attendre)
-        if (player.getCurrentServer().isEmpty() || bypass(player) && line.health.answering()) {
+        if (bypass(player) && line.health.answering()) {
             return null;
         }
         long now = System.currentTimeMillis();
         UUID id = player.getUniqueId();
+        if (player.getCurrentServer().isEmpty()) {
+            firstConnection(event, line, id, now);
+            return null;
+        }
+        Requeue mark = requeue.get(id);
+        if (mark != null && mark.source() == Source.CONNECTION) {
+            // il le demande lui-même avant qu'on l'y remette
+            requeue.remove(id);
+        }
         // la connexion d'origine s'arrête ici : SHQueue envoie le joueur lui-même (résultat suivi) ou le met en file
         event.setResult(ServerPreConnectEvent.ServerResult.denied());
         if (line.waiting.contains(id)) {
@@ -621,6 +630,26 @@ final class QueueService {
         }
         enqueue(line, player, now, Source.CONNECTION);
         return null;
+    }
+
+    /**
+     * Il arrive sur le réseau et va droit sur un serveur à file. Un refus le déconnecterait : si le serveur ne peut pas le recevoir, il entre
+     * sur le serveur d'attente, et dans la file dès qu'il y est. Un serveur pas encore interrogé (le proxy démarre) est supposé ouvert.
+     */
+    private void firstConnection(ServerPreConnectEvent event, Line line, UUID id, long now) {
+        RegisteredServer waitingRoom = status(line, now) == Status.UNKNOWN || canEnterNow(line, now) ? null : waitingRoom();
+        if (waitingRoom == null) {
+            line.directSends.put(id, now);
+            return;
+        }
+        event.setResult(ServerPreConnectEvent.ServerResult.allowed(waitingRoom));
+        requeue.put(id, new Requeue(line.server, now, Source.CONNECTION));
+    }
+
+    /** Le premier serveur sans file de la liste « try » de velocity.toml, ou {@code null}. */
+    private RegisteredServer waitingRoom() {
+        return proxy.getConfiguration().getAttemptConnectionOrder().stream().filter(name -> !isQueueServer(name))
+            .flatMap(name -> proxy.getServer(name).stream()).findFirst().orElse(null);
     }
 
     /** /joinq, raccourci ou /shqueue send : le joueur veut aller sur ce serveur. */
@@ -917,7 +946,7 @@ final class QueueService {
                 line.dirty = true;
             }
             if (settings.requeueOnKick()) {
-                requeue.put(player.getUniqueId(), new Requeue(line.server, now));
+                requeue.put(player.getUniqueId(), new Requeue(line.server, now, Source.REQUEUE));
             }
         });
     }
@@ -934,6 +963,10 @@ final class QueueService {
             if (arrivedOn != null && !bypass(player)) {
                 // un joueur est entré, quel que soit le chemin : le serveur ne refuse pas tout le monde
                 arrivedOn.refusals.success();
+            }
+            Long sentAt = arrivedOn == null || isOwnConnection(id, server) ? null : arrivedOn.directSends.remove(id);
+            if (sentAt != null) {
+                arrivedOn.entered(now - sentAt);
             }
             Line line = queuedIn.get(id);
             if (line != null) {
@@ -953,7 +986,7 @@ final class QueueService {
             }
             // toujours par la file : le serveur qui vient d'expulser pour un redémarrage répond peut-être encore,
             // la file attend qu'il soit vraiment rouvert (ou envoie au prochain créneau s'il n'a jamais fermé)
-            enqueue(target, player, now, Source.REQUEUE);
+            enqueue(target, player, now, mark.source());
         });
     }
 
